@@ -46,6 +46,9 @@ ap.add_argument("--clip", type=float, default=1.0)
 ap.add_argument("--seed", type=int, default=0)
 ap.add_argument("--threads", type=int, default=1)
 ap.add_argument("--log-every", type=int, default=5)
+ap.add_argument("--init", choices=["incoherent", "sync"], default="incoherent",
+                help="sync: start on the OA synchronized state (R* = 0.707, random phase, uncontrolled "
+                     "history), so the loss includes the desynchronization transient")
 ap.add_argument("--out", required=True)
 a = ap.parse_args()
 torch.set_num_threads(a.threads)
@@ -73,8 +76,14 @@ for it in range(a.iters + 1):
     z0 = z0 * math.sqrt(0.5 / a.N)
     sim = simulate.Simulator(sysm, ctrl, dt=a.dt, differentiable=True, generator=gen,
                              max_delay=2 * T0 + 5 * a.dt)
-    sim.load_history(torch.zeros(a.B, sim.hist.L, dtype=DT), torch.zeros(a.B, sim.hist_c.L, dtype=torch.complex128)
-                     if sim.hist_c is not None else None)
+    if a.init == "sync":
+        with torch.no_grad():
+            z0 = sysm.init_state(generator=gen)
+            z0 = sim.warmup(z0, 2 * T0 + 10 * a.dt)
+            z0 = z0[0] if isinstance(z0, tuple) else z0
+    else:
+        sim.load_history(torch.zeros(a.B, sim.hist.L, dtype=DT),
+                         torch.zeros(a.B, sim.hist_c.L, dtype=torch.complex128) if sim.hist_c is not None else None)
     opt.zero_grad(set_to_none=True)
     _, ro = sim.run(z0, a.T, t_skip=a.t_skip, record=False)
     NR2, Nu2 = a.N * ro.terms["R2"].mean(), a.N * ro.terms["u2"].mean()
