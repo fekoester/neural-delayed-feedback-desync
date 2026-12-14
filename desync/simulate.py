@@ -156,6 +156,9 @@ class Simulator:
             self.t += self.dt
             if tbptt and (i + 1) % tbptt == 0 and i + 1 < n:
                 x, seg, acc = self._segment_end(x, seg, acc, segment_callback)
+                if tau is not None:  # fresh graph tau -> interpolation weights
+                    tau = self.ctrl.delays()
+                    prep = line.prepare(tau)
         if segment_callback is not None:
             x, seg, acc = self._segment_end(x, seg, acc, segment_callback)
         else:
