@@ -230,3 +230,29 @@ def test_graphed_segment_noise_statistics():
     d = torch.remainder(xa - xb + math.pi, 2 * math.pi) - math.pi
     # increment std ~ sqrt(2 D dt) up to O(dt) drift corrections
     assert abs(d.std().item() / math.sqrt(2 * 0.01 * dt) - 1) < 0.15
+
+
+def test_stateful_segment_matches_functional():
+    from desync.graphed import StatefulSegment
+    sysm, ctrl, dt, x0, Xh, SegmentRollout, segment_weights = _graphed_setup(False)
+    Lh = SegmentRollout.hist_len(ctrl.tau_max, dt)
+    inner = SegmentRollout(sysm, ctrl, dt, 20, Lh, ["omega", "K", "beta"])
+    W = segment_weights(60, 20, 10, torch.float64, "cpu")
+    p = (sysm.omega, sysm.K, sysm.beta)
+    ctrl.zero_grad()
+    x, H, ref = x0.clone(), Xh[:, -Lh:].clone(), []
+    for s in range(3):
+        x, H, R2, u2, _ = inner(x, H, W[s], None, *p)
+        L = (R2 + 0.3 * u2).mean(); L.backward(); ref.append(L.item())
+    g_ref = [q.grad.clone() for q in ctrl.parameters()]
+    st_ = StatefulSegment(inner, x0.shape, (x0.shape[0], Lh), torch.float64, "cpu")
+    st_.load(x0, Xh[:, -Lh:])
+    ctrl.zero_grad()
+    out = []
+    for s in range(3):
+        R2, u2, _ = st_(W[s], None, *p)
+        L = (R2 + 0.3 * u2).mean(); L.backward(); out.append(L.item())
+    assert np.allclose(ref, out, rtol=1e-12)
+    assert torch.allclose(st_.state()[0], x)
+    for a_, b_ in zip(g_ref, [q.grad for q in ctrl.parameters()]):
+        assert torch.allclose(a_, b_, rtol=1e-10, atol=1e-14)

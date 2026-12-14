@@ -31,7 +31,7 @@ from desync import controllers as C  # noqa: E402
 from desync import datasets as ds  # noqa: E402
 from desync import presets, simulate  # noqa: E402
 from desync import stability as st  # noqa: E402
-from desync.graphed import SegmentRollout, segment_weights  # noqa: E402
+from desync.graphed import SegmentRollout, StatefulSegment, segment_weights  # noqa: E402
 
 GRAPH_PARAMS = {"kuramoto": ("omega", "K", "beta"),
                 "ott_antonsen": ("w0", "K", "Delta", "beta")}
@@ -222,12 +222,16 @@ def train_graphed(a, ctrl, opt, bank, n_bank, dev, DT, tau_max, it0, t_start, re
     nsc_t = (nsc if noisy else torch.zeros(a.batch, 1, dtype=rdt, device=dev)).contiguous()
     n_total = int(round(a.T / dt))
     W = segment_weights(n_total, a.tbptt, int(round(a.t_skip / dt)), rdt, dev)
-    seg = SegmentRollout(sysm, ctrl, dt, a.tbptt, Lh, pnames, noisy=noisy)
+    inner = SegmentRollout(sysm, ctrl, dt, a.tbptt, Lh, pnames, noisy=noisy)
+    # state carried across segments inside the graph (see StatefulSegment docstring)
+    seg = StatefulSegment(inner, tuple(x.shape), (a.batch, Lh), x.dtype, dev)
     H = Xh[:, -Lh:].contiguous()
+    seg.load(x, H)
     use_graph = dev.type == "cuda" and not a.no_capture
     t0 = time.time()
     if use_graph:
-        fn = torch.cuda.make_graphed_callables(seg, (x, H, W[0].clone(), nsc_t, *params))
+        fn = torch.cuda.make_graphed_callables(
+            seg, (W[0].clone(), nsc_t, *(p.clone() for p in params)))
         torch.cuda.synchronize()
         print(f"captured segment graph ({a.tbptt} steps fwd+bwd, {W.shape[0]} segments/episode) "
               f"in {time.time() - t0:.1f}s; peak mem {torch.cuda.max_memory_allocated() / 1e9:.2f} GB",
@@ -246,10 +250,11 @@ def train_graphed(a, ctrl, opt, bank, n_bank, dev, DT, tau_max, it0, t_start, re
             H = Xh[:, -Lh:].contiguous()
             if noisy:
                 nsc_t = nsc.contiguous()
+        seg.load(x, H)
         opt.zero_grad(set_to_none=True)
         Lsum, R2s, u2s = 0.0, 0.0, 0.0
         for s in range(W.shape[0]):
-            x, H, R2, u2, _ = fn(x, H, W[s], nsc_t, *params)
+            R2, u2, _ = fn(W[s], nsc_t, *params)
             L = (R2 + a.lam * u2).mean()
             L.backward()
             Lsum += L.item(); R2s += float(R2.detach().mean()); u2s += float(u2.detach().mean())

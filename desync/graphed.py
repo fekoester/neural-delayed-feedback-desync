@@ -27,6 +27,13 @@ Usage (see scripts/train.py --graph):
     ((R2 + lam * u2).mean()).backward()       # replays the backward graph
 Each replay must be followed by its backward before the next replay (static
 activation buffers), which is exactly the TBPTT pattern.
+
+``StatefulSegment`` keeps the oscillator state and history in persistent
+buffers and hands them from one segment to the next *inside* the captured
+graph (clone at entry, copy_ at exit). The host then only writes fresh
+episode starts into graph memory (``load``). This sidesteps a ROCm 6.4 fault
+(HSA 0x1016 in the second backward replay) seen when graph outputs were fed
+back as graph inputs from outside.
 """
 from __future__ import annotations
 
@@ -107,3 +114,32 @@ def segment_weights(n_total, n_seg_steps, n_skip, dtype, device):
     n_avg = max(n_total - n_skip, 1)
     w = ((g >= n_skip) & (g < n_total)).to(dtype) / n_avg
     return w.view(n_segments, n_seg_steps)
+
+
+class StatefulSegment(nn.Module):
+    """Segment rollout whose (x, H) live in buffers carried across replays.
+    forward(wts, nsc, *params) -> (R2, u2, Rrec); call load(x, H) to start an
+    episode and state() to read the current (x, H)."""
+
+    def __init__(self, inner: SegmentRollout, x_shape, H_shape, dtype, device):
+        super().__init__()
+        self.inner = inner
+        self.register_buffer("x_buf", torch.zeros(x_shape, dtype=dtype, device=device))
+        rdt = torch.empty(0, dtype=dtype).real.dtype
+        self.register_buffer("H_buf", torch.zeros(H_shape, dtype=rdt, device=device))
+
+    @torch.no_grad()
+    def load(self, x, H):
+        self.x_buf.copy_(x)
+        self.H_buf.copy_(H)
+
+    def state(self):
+        return self.x_buf, self.H_buf
+
+    def forward(self, wts, nsc, *params):
+        x0, H0 = self.x_buf.clone(), self.H_buf.clone()   # saved tensors never alias the buffers
+        xT, HT, R2, u2, Rrec = self.inner(x0, H0, wts, nsc, *params)
+        with torch.no_grad():
+            self.x_buf.copy_(xT)
+            self.H_buf.copy_(HT)
+        return R2, u2, Rrec
