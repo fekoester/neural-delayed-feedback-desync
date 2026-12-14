@@ -76,7 +76,7 @@ def summarize(name, t, R2, u2, **extra):
     exc = _trap(ell - ell_floor, t, axis=1)  # transient area, T-independent once settled
     keep = np.r_[np.nonzero(t < 20)[0], np.nonzero(t >= 20)[0][::20]]
     res = dict(name=name, J_T=float(_trap(ell, t, axis=1).mean() / (t[-1] - t[0])), NR2_T=float(R2.mean()),
-               A=float(exc.mean()), A_se=float(exc.std() / math.sqrt(len(exc))),
+               A=float(exc.mean()), A_se=float(exc.std() / math.sqrt(len(exc))), A_traj=exc.tolist(),
                A_R2=float(_trap(R2 - R2[:, fl].mean(), t, axis=1).mean()),
                A_u2=float(_trap(u2 - u2[:, fl].mean(), t, axis=1).mean()), floor_J=float(ell_floor),
                t_hit=float(t[hit[0]]) if len(hit) else None, floor_NR2=float(R2[:, fl].mean()),

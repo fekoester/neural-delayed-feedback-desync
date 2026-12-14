@@ -1,4 +1,4 @@
-# Steady-state desynchronization is an LQG problem
+# Desynchronization by delayed feedback: an LQG floor and a transient bound
 
 Kuramoto network, N = 2000, Lorentzian frequencies (ω₀ = 1, Δ = 0.05), K = 0.2 = 2K_c,
 mean-field measurement X = Re z, actuation θ̇_j ∋ Im[u e^{iβ} e^{-iθ_j}], cost
@@ -17,6 +17,14 @@ J = N⟨R²⟩ + λ N⟨u²⟩ (time average in steady state).
 4. The theory matches simulation to 1 % for random (i.i.d.) frequency samples.
    Two artefacts made earlier "steady-state" numbers misleading:
    the memory of synchrony, and the regular quantile frequency grid.
+5. A neural delayed-feedback controller trained on the stationary objective learns the LQG
+   compensator: +0.3 % (β = 0), +1.2 % (3π/4), +4.9 % (π/2, still improving) above the bound.
+   Its k(iω) matches k_LQG(iω) in the noise band (§5.3).
+6. The transient from synchrony has its own N → ∞ bound, A* = 1619 for every β, and in the full-state
+   problem the optimal feedback is linear plus saturation, within 1.1 % (§5.4). Trained on the
+   transient, the network comes within 1.2–7.5 % of A*. It beats the best transient-trained
+   linear delayed feedback by 1–4.5 % and the steady-state-optimal controllers by 2–27 %. It
+   also stays within 1–8 % of the LQG floor (§5.5).
 
 ---
 
@@ -280,29 +288,92 @@ dt = 0.01, T = 25):
 
 | controller (full state, N → ∞) | A = N∫(R² + λu²)dt |
 |---|---|
-| LQR gain K_c (CARE), saturated at 2 | A_LQR |
-| best saturated linear full-state feedback | A_lin |
-| open-loop optimum per phase = best of *all* controllers | A* |
+| LQR gain K_c = (4.32, 1.96) (CARE), saturated as 2 tanh(u/2) | 1688 (+4.3 %) |
+| best saturated linear full-state feedback, k = (5.22, 3.82) | 1637 (+1.1 %) |
+| open-loop optimum per phase = best of *all* controllers | **1619** |
 
-(filled in from `runs/oa_transient_bound.json` below). A* is a lower bound for any controller,
-neural or not, in the N → ∞ limit, and A_lin is within ≈ 1 % of it. **So nonlinearity cannot help
+(`runs/oa_transient_bound.json`). A* is a lower bound for any controller,
+neural or not, in the N → ∞ limit, and the best saturated linear law is within 1.1 % of it. **So nonlinearity cannot help
 the transient either, beyond saturation.** An output-feedback controller (X only) pays
 for estimating the quadrature Im z from X. A finite network adds the finite-N fluctuations and
 the initial transient of the incoherent fluctuations (§4).
 
 ### 5.5 The transient from synchrony: trained controllers
 
-_(pending)_
+`scripts/eval_transient.py`: N = 2000 Kuramoto, i.i.d. Lorentzian frequencies, the same 32
+synchronized starts (R = 0.709) for every controller, T = 300, sampling every 0.1. Metric:
+the transient area A = ∫₀^T (ℓ(t) − ℓ_floor) dt, with ℓ = N R² + 0.1 N u² and ℓ_floor the
+mean over [200, 300). All controllers face the same starts, so differences are given with
+**paired** standard errors. Results are in `runs/transient2_{e,l}_beta*.json` and fig 9.
+
+Controllers:
+- **neural, transient**: `train_stationary.py --init sync --t-skip 0 --T 200`. Same architecture as
+  §5.3, but trained from synchrony, so the loss contains the whole transient. Two seeds.
+- **linear + tanh, transient**: the same pipeline with `--hidden 0`, i.e.
+  u = 2 tanh((a₀X + Σ aᵢX(t − τᵢ))/2) with 4 learnable delays. Started cold (gains
+  ~ N(0, 0.05)) or from the H₂-optimal 4-delay controller (`--init-h2`).
+- **neural, stationary**: the §5.3 networks (≈ the LQG compensator).
+- **H₂-optimal linear** families of §3 (unsaturated).
+
+| | β = 0 | β = π/2 | β = 3π/4 |
+|---|---|---|---|
+| bound A* (N → ∞, full state, any controller) | 1619 | 1619 | 1619 |
+| **neural, transient** (seed 0 / seed 1) | **1638 / 1638** (+1.2 %) | **1685 / 1679** (+4.1 %) | **1740 / 1742** (+7.5 %) |
+| linear + tanh, transient, from H₂ opt. | 1711 (+4.5 ± 0.7 %) | 1748 (+3.8 ± 0.4 %) | 1759 (+1.1 ± 0.2 %) |
+| linear + tanh, transient, cold start | 1914 (+16.9 ± 1.1 %) | 1779 (+5.6 ± 0.5 %) | 1771 (+1.8 ± 0.3 %) |
+| kur_n2000 / kur_n2000_beta0.5 (`train.py`) | 1714 (+4.7 ± 0.6 %) | 1748 (+3.7 ± 0.3 %) | — |
+| H₂-optimal 4-delay linear | 1954 (+19 ± 2 %) | 2079 (+23 ± 3 %) | 1781 (+2.4 ± 0.6 %) |
+| neural, stationary objective | 1966 (+20 ± 2 %) | 2140 (+27 ± 3 %) | 1801 (+3.5 ± 0.2 %) |
+| H₂-optimal proportional | 2109 (+29 ± 3 %) | unstabilizable | 1828 (+5.0 ± 0.6 %) |
+| H₂-optimal Pyragas | 3683 (+125 %) | 2074 (+23 %) | 2939 (+69 %) |
+
+In the first row, percentages are relative to A*. Elsewhere they are the paired difference to the
+neural transient controller (seed 0). Time to N⟨R²⟩ < 10 (R < 0.07): 2.7–2.9 for the
+transient-trained controllers, 4.2–4.8 for the steady-state-optimal ones.
+
+What this shows:
+
+1. **The objective matters more than the architecture.** The network trained on the stationary
+   objective is, by §5.3, the LQG compensator, and it is as slow from synchrony as the H₂-optimal
+   linear controller (+20–27 % at β = 0, π/2). The LQG compensator is tuned to small noisy
+   signals: its filter discards the high-SNR information available early in the transient.
+2. **Trained on the transient, the network gets within 1.2–7.5 % of A*.** A* is an N → ∞,
+   full-state bound over all controllers, so this includes the cost of seeing only X and of
+   finite N. The two seeds agree to 0.0 / 0.3 / 0.1 %. The optimum is well defined and
+   reproducible.
+3. **Neural beats the best linear delayed feedback we found by 4.5 / 3.8 / 1.1 %.** That
+   linear controller is saturated, has 4 learned delays, and was trained on the same objective
+   from the H₂ optimum. The difference is many paired s.e., but small. In the full-state OA problem
+   nonlinearity is worth only 1.1 % (A_lin vs A*, §5.4), so most of the remaining edge should come
+   from *estimation*: inferring the quadrature Im z from X while the amplitude decays by ~10³
+   and u is saturated. Caveat: a cold-started linear controller ended 17 % worse at β = 0, so the
+   linear optimisation landscape has bad local optima. The warm-started linear runs were also
+   still drifting at iteration 400 (a₀ moving by ≈ 0.15 per 50 iterations at β = 0 and 3π/4;
+   `runs/linear_transient_runs.json`). Longer runs (600 iterations, 3× the learning rate,
+   `runs/linh2L_beta*`, einstein) are in progress. Until they finish, the 1–4.5 % is an
+   upper bound on the neural advantage over linear, not a proven gap.
+4. **One controller does both jobs.** The transient-trained networks also hold the noise floor:
+   their linearizations are within 3.0 / 7.8 / 1.3 % of the LQG bound (fig 8b, dashed). Their
+   simulated floors are ℓ_floor = 0.158 / 0.240 / 0.146 vs J_LQG = 0.147 / 0.225 / 0.142.
+5. **β matters for output feedback, not for the bound.** A* is β-independent (§5.4 (i)), yet the
+   attained transient cost rises from +1.2 % (β = 0) to +7.5 % (β = 3π/4). This is the transient
+   counterpart of the β-dependence of J_LQG − J_full in §2: what varies with β is how well
+   the controller can infer the state from X.
 
 ## 6. Consequences for the project
 
 - In the steady-state regime the learning problem has a known answer. The neural
   controller's job there is at most to *find* the LQG compensator from data, which
   matters when β, Δ, ω₀ are unknown. It cannot beat linear theory.
-- Where neural / nonlinear control can matter is the **transient**: getting from
-  R ≈ 0.7 to the noise floor (nonlinear, large signal). Also robustness to unknown or
-  drifting β. These are the benchmarks to report, with the LQG floor as the
-  asymptote.
+- The transient is where training on the right objective pays: 20–30 % over the
+  steady-state-optimal design. But it is not where *nonlinearity* pays much. The full-state
+  N → ∞ optimum is linear plus saturation to 1 %, and the network's edge over trained linear delayed
+  feedback is 1–4.5 %, plausibly from estimation. A paper-level claim should be framed as
+  "learned controllers reach two different bounds (LQG floor, OA transient bound) with one
+  set of weights", not "neural beats linear".
+- The remaining open direction where learning should matter qualitatively is robustness /
+  adaptation to unknown or drifting β (and Δ, ω₀). A controller trained at one β is linearly
+  unstable at another (§5.2).
 - β is physically the phase between the recorded quadrature and the effective
   stimulation quadrature (phase-response-curve phase relative to the LFP). It is
   unknown in practice, and §2 shows the attainable floor varies by ×2 with β.

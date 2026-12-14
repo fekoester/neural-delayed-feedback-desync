@@ -87,7 +87,7 @@ for i, b in enumerate(sorted(stat)):
                 ls="--", alpha=0.8)
         ax.annotate(f"{100 * (L[-1]['h2_J'] / L[-1]['J_lqg'] - 1):.0f}%",
                     (L[-1]["it"], 100 * (L[-1]["h2_J"] / L[-1]["J_lqg"] - 1)),
-                    xytext=(4, 0), textcoords="offset points", fontsize=7, color=INK2, va="center")
+                    xytext=(4, 7), textcoords="offset points", fontsize=7, color=INK2, va="center")
 if trans:
     ax.plot([], [], color=INK2, lw=1.6, label="trained on stationary objective")
     ax.plot([], [], color=INK2, lw=1.0, ls="--", label="trained on transient from sync (T = 200)")
