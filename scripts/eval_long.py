@@ -5,6 +5,10 @@ as eval_compare.py. With quenched frequencies the finite-N fluctuations take
 are NOT steady state; this script averages over [t_skip, T] (default
 [1500, 2500]) and also reports R^2 in earlier windows to show the drift.
 
+Clean steady state (recommended): --incoherent --random-freq --T 600 --t-skip 100
+starts from uniform random phases with i.i.d. Lorentzian frequencies; there the
+H2 linear-noise theory is exact (scripts/noise_check.py: ratios 1.00 +- 0.01).
+
     python scripts/eval_long.py --bank-run runs/kur_n2000 \
         --neural runs/kur_n2000 runs/ss_lam0.03 --linear-json runs/h2_opt.json \
         --pyragas 1.5:3.1416 1.75:1.5708 > runs/eval_long.json
@@ -36,6 +40,12 @@ ap.add_argument("--t-skip", type=float, default=1500.0)
 ap.add_argument("--n-states", type=int, default=64)
 ap.add_argument("--device", default="cuda")
 ap.add_argument("--beta", type=float, default=0.0, help="actuation phase in units of pi")
+ap.add_argument("--incoherent", action="store_true",
+                help="start from i.i.d. uniform phases and zero history instead of the synchronized bank "
+                     "(no memory of synchrony -> finite-N fluctuations are stationary from t ~ 1/Delta)")
+ap.add_argument("--random-freq", action="store_true",
+                help="with --incoherent: i.i.d. Lorentzian frequencies, independent per state "
+                     "(the H2 linear-noise theory is exact for these; the quantile grid is ~5-10%% off)")
 a = ap.parse_args()
 dev = torch.device(a.device)
 DT = torch.float32 if a.device != "cpu" else torch.float64
@@ -43,12 +53,22 @@ T0 = 2 * math.pi
 rb = json.loads((Path(a.bank_run) / "args.json").read_text())
 _, info0 = presets.make_system(rb["system"], 1, rb["N"])
 p = info0["params"]
-bank, _ = ds.sync_bank(rb["system"], rb["bank_size"], rb["N"], T_trans=600.0,
+bank, _ = ds.sync_bank(rb["system"], min(a.n_states, rb["bank_size"]) if a.incoherent else rb["bank_size"],
+                       rb["N"], T_trans=1.0 if a.incoherent else 600.0,
                        max_delay=rb["tau_max_periods"] * T0 + 5 * info0["dt"], device=dev, dtype=DT)
 bank["over"] = dict(bank.get("over") or {}, beta=a.beta * math.pi)
+if a.incoherent:
+    _g = torch.Generator().manual_seed(12345)
+    bank["state"] = 2 * math.pi * torch.rand(bank["state"].shape, generator=_g, dtype=bank["state"].dtype)
+    bank["X_hist"] = torch.zeros_like(bank["X_hist"])
+    bank["Z_hist"] = torch.zeros_like(bank["Z_hist"])
+    if a.random_freq:
+        from desync import frequencies as fq  # noqa: E402
+        bank["omega"] = fq.lorentzian(bank["state"].shape[0], rb["N"], p["w0"], p["Delta"], random=True,
+                                      generator=_g, dtype=bank["omega"].dtype)
 S, N = min(a.n_states, bank["state"].shape[0]), rb["N"]
 idx = torch.arange(S)
-edges = [e for e in [0, 100, 200, 400, 700, 1000, 1500, 2500, 4000, 6000] if e <= a.T]
+edges = [e for e in [0, 25, 50, 100, 200, 400, 700, 1000, 1500, 2500, 4000, 6000] if e <= a.T]
 
 
 def simulate_(c, repeat=None):
@@ -72,7 +92,7 @@ def summ(R2, u2, wins, sl=slice(None)):
                 windows=[[lo, hi, float(v[sl].mean())] for lo, hi, v in wins])
 
 
-out = dict(bank_run=a.bank_run, beta=a.beta, N=N, n_states=S, T=a.T, t_skip=a.t_skip, results=[])
+out = dict(bank_run=a.bank_run, beta=a.beta, incoherent=a.incoherent, random_freq=a.random_freq, N=N, n_states=S, T=a.T, t_skip=a.t_skip, results=[])
 t0 = time.time()
 for run in a.neural:
     ra = json.loads((Path(run) / "args.json").read_text())

@@ -22,6 +22,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--long0", default="runs/eval_long_beta0.json")
 ap.add_argument("--long_half", default="runs/eval_long_beta0.5.json")
 ap.add_argument("--h2", default="runs/h2_beta.json")
+ap.add_argument("--lqg", default="runs/lqg_bound.json")
 ap.add_argument("--out", default="figs")
 a = ap.parse_args()
 T0 = 2 * math.pi
@@ -108,6 +109,11 @@ ax.legend(fontsize=7, loc="upper right")
 
 # (d) best achievable N<R^2> + lam N<u^2> vs actuation phase (theory), lam = 0.1
 ax = axs[1, 1]
+if Path(a.lqg).exists():
+    Lq = [r for r in json.loads(Path(a.lqg).read_text())["rows"] if abs(r["lam"] - 0.1) < 1e-9]
+    bb = [r["beta"] / math.pi for r in Lq]
+    ax.plot(bb, [r["J_lqg"] for r in Lq], color=INK, lw=1.6, label="LQG optimum (any causal controller seeing X)")
+    ax.plot(bb, [r["J_full"] for r in Lq], color=INK2, lw=1, ls="--", label="full-state bound (z observed)")
 for k, (col, mk, lab) in FAM.items():
     if k == "neural":
         continue

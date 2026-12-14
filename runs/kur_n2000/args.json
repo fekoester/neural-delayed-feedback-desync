@@ -1,0 +1,32 @@
+{
+  "system": "kuramoto",
+  "bank": null,
+  "bank_size": 256,
+  "N": 2000,
+  "batch": 32,
+  "iters": 600,
+  "T": 100.0,
+  "t_skip": 0.0,
+  "tbptt": 250,
+  "lam": 0.1,
+  "m": 4,
+  "hidden": [
+    64,
+    64
+  ],
+  "tau_max_periods": 2.0,
+  "u_max": 2.0,
+  "lr": 0.003,
+  "lr_tau": 0.01,
+  "clip": 1.0,
+  "device": "cuda",
+  "dtype": null,
+  "seed": 0,
+  "log_every": 5,
+  "eval_T": 400.0,
+  "out": "runs/kur_n2000",
+  "graph": true,
+  "no_capture": false,
+  "resume": true,
+  "max_minutes": 25.0
+}
