@@ -65,6 +65,8 @@ def get_args():
     ap.add_argument("--graph", action="store_true",
                     help="capture each TBPTT segment (fwd+bwd) as a CUDA/HIP graph "
                          "(desync/graphed.py); on CPU runs the same functional path eagerly")
+    ap.add_argument("--no-capture", action="store_true",
+                    help="with --graph: run the functional segment eagerly (no graph capture)")
     ap.add_argument("--resume", action="store_true", help="continue from OUT/ckpt.pt")
     ap.add_argument("--max-minutes", type=float, default=None,
                     help="stop training after this wall time (then evaluate)")
@@ -222,7 +224,7 @@ def train_graphed(a, ctrl, opt, bank, n_bank, dev, DT, tau_max, it0, t_start, re
     W = segment_weights(n_total, a.tbptt, int(round(a.t_skip / dt)), rdt, dev)
     seg = SegmentRollout(sysm, ctrl, dt, a.tbptt, Lh, pnames, noisy=noisy)
     H = Xh[:, -Lh:].contiguous()
-    use_graph = dev.type == "cuda"
+    use_graph = dev.type == "cuda" and not a.no_capture
     t0 = time.time()
     if use_graph:
         fn = torch.cuda.make_graphed_callables(seg, (x, H, W[0].clone(), nsc_t, *params))
