@@ -72,6 +72,8 @@ def get_args():
                     help="start from Pyragas u = K[X(t - tau) - X(t)], tau = TAU_PERIODS * T0: "
                          "the delay nearest tau is moved onto it, the MLP output is shrunk")
     ap.add_argument("--init-ckpt", default=None, help="start from this ctrl.pt (weights only)")
+    ap.add_argument("--beta", type=float, default=None,
+                    help="actuation phase (units of pi): H_u = u e^{i beta}; overrides the bank's")
     ap.add_argument("--max-minutes", type=float, default=None,
                     help="stop training after this wall time (then evaluate)")
     return ap.parse_args()
@@ -100,7 +102,8 @@ def main():
     (outdir / "args.json").write_text(json.dumps(vars(a), indent=2))
 
     # ---------------------------------------------------------------- bank
-    _, info0 = presets.make_system(a.system, 1, a.N)
+    sys_over = {} if a.beta is None else dict(beta=a.beta * math.pi)
+    _, info0 = presets.make_system(a.system, 1, a.N, **sys_over)
     period = info0.get("period") or 2 * math.pi
     tau_max = a.tau_max_periods * period
     if a.bank:
@@ -109,6 +112,7 @@ def main():
         print(f"building sync bank ({a.bank_size} states) ...", flush=True)
         bank, _ = ds.sync_bank(a.system, a.bank_size, a.N, T_trans=600.0,
                                max_delay=tau_max + 5 * info0["dt"], device=dev, dtype=DT)
+    bank["over"] = dict(bank.get("over") or {}, **sys_over)  # load_bank passes it to make_system
     n_bank = bank["state"].shape[0]
     hist_len = bank["X_hist"].shape[1]
     if (hist_len - 6) * bank["dt"] < tau_max:
@@ -197,7 +201,7 @@ def main():
             save(it)
 
     # ---------------------------------------------------------------- eval
-    _, info = presets.make_system(a.system, 1, a.N)
+    _, info = presets.make_system(a.system, 1, a.N, **sys_over)
     with torch.no_grad():
         idx = torch.arange(min(n_bank, 64))
         sysm, info, x, Xh, Zh = ds.load_bank(bank, idx=idx, device=dev, dtype=DT)

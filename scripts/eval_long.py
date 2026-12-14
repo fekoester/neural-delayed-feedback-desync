@@ -35,6 +35,7 @@ ap.add_argument("--T", type=float, default=2500.0)
 ap.add_argument("--t-skip", type=float, default=1500.0)
 ap.add_argument("--n-states", type=int, default=64)
 ap.add_argument("--device", default="cuda")
+ap.add_argument("--beta", type=float, default=0.0, help="actuation phase in units of pi")
 a = ap.parse_args()
 dev = torch.device(a.device)
 DT = torch.float32 if a.device != "cpu" else torch.float64
@@ -44,6 +45,7 @@ _, info0 = presets.make_system(rb["system"], 1, rb["N"])
 p = info0["params"]
 bank, _ = ds.sync_bank(rb["system"], rb["bank_size"], rb["N"], T_trans=600.0,
                        max_delay=rb["tau_max_periods"] * T0 + 5 * info0["dt"], device=dev, dtype=DT)
+bank["over"] = dict(bank.get("over") or {}, beta=a.beta * math.pi)
 S, N = min(a.n_states, bank["state"].shape[0]), rb["N"]
 idx = torch.arange(S)
 edges = [e for e in [0, 100, 200, 400, 700, 1000, 1500, 2500, 4000, 6000] if e <= a.T]
@@ -70,7 +72,7 @@ def summ(R2, u2, wins, sl=slice(None)):
                 windows=[[lo, hi, float(v[sl].mean())] for lo, hi, v in wins])
 
 
-out = dict(bank_run=a.bank_run, N=N, n_states=S, T=a.T, t_skip=a.t_skip, results=[])
+out = dict(bank_run=a.bank_run, beta=a.beta, N=N, n_states=S, T=a.T, t_skip=a.t_skip, results=[])
 t0 = time.time()
 for run in a.neural:
     ra = json.loads((Path(run) / "args.json").read_text())
@@ -88,11 +90,14 @@ for run in a.neural:
 lin = []
 for s in a.pyragas:
     k, tau = map(float, s.split(":"))
-    lin.append(dict(kind="pyragas", lam=None, a0=-k, a=[k], taus=[tau]))
+    lin.append(dict(kind="pyragas_fixed", lam=None, a0=-k, a=[k], taus=[tau]))
 for g in a.proportional:
-    lin.append(dict(kind="proportional", lam=None, a0=-g, a=[], taus=[]))
+    lin.append(dict(kind="proportional_fixed", lam=None, a0=-g, a=[], taus=[]))
 if a.linear_json:
-    lin += json.loads(Path(a.linear_json).read_text())
+    for L in json.loads(Path(a.linear_json).read_text()):
+        if not L.get("feasible", True) or abs(L.get("beta", 0.0) - a.beta * math.pi) > 1e-6:
+            continue
+        lin.append(L)
 if lin:
     m = max(1, max(len(L["a"]) for L in lin))
     G = np.array([[L["a0"], *L["a"], *[0.0] * (m - len(L["a"]))] for L in lin])
