@@ -31,6 +31,7 @@ ap.add_argument("--N", type=int, default=2000)
 ap.add_argument("--n-states", type=int, default=32)
 ap.add_argument("--T", type=float, default=300.0)
 ap.add_argument("--hit", type=float, default=10.0)
+ap.add_argument("--record-every", type=int, default=5, help="steps between samples (dt = 0.02)")
 ap.add_argument("--stat", nargs="*", default=[], help="train_stationary.py run dirs")
 ap.add_argument("--kur", nargs="*", default=[], help="train.py run dirs (NeuralDelay)")
 ap.add_argument("--h2-json", default=None)
@@ -56,22 +57,33 @@ def run(ctrl, repeat=None):
     sim = simulate.Simulator(sysm, ctrl.to(dev), dt=info["dt"], max_delay=(Xh.shape[1] - 5) * info["dt"])
     sim.load_history(Xh, Zh)
     with torch.no_grad():
-        _, ro = sim.run(x, a.T, t_skip=0.0, record_every=25)
+        _, ro = sim.run(x, a.T, t_skip=0.0, record_every=a.record_every)
     t = ro.t.numpy()
     R2 = (ro.R.double() ** 2).cpu().numpy() * a.N
     u2 = (ro.u.double() ** 2).cpu().numpy() * a.N
     return t, R2, u2
 
 
+_trap = getattr(np, "trapezoid", None) or np.trapz
+
+
 def summarize(name, t, R2, u2, **extra):
     m = R2.mean(0)
     hit = np.nonzero(m < a.hit)[0]
     fl = t >= a.T - 100
-    res = dict(name=name, J_T=float((R2 + a.lam * u2).mean()), NR2_T=float(R2.mean()),
+    ell = R2 + a.lam * u2  # per-trajectory running cost
+    ell_floor = ell[:, fl].mean()
+    exc = _trap(ell - ell_floor, t, axis=1)  # transient area, T-independent once settled
+    keep = np.r_[np.nonzero(t < 20)[0], np.nonzero(t >= 20)[0][::20]]
+    res = dict(name=name, J_T=float(_trap(ell, t, axis=1).mean() / (t[-1] - t[0])), NR2_T=float(R2.mean()),
+               A=float(exc.mean()), A_se=float(exc.std() / math.sqrt(len(exc))),
+               A_R2=float(_trap(R2 - R2[:, fl].mean(), t, axis=1).mean()),
+               A_u2=float(_trap(u2 - u2[:, fl].mean(), t, axis=1).mean()), floor_J=float(ell_floor),
                t_hit=float(t[hit[0]]) if len(hit) else None, floor_NR2=float(R2[:, fl].mean()),
                floor_NR2_se=float(R2[:, fl].mean(1).std() / math.sqrt(R2.shape[0])),
-               floor_Nu2=float(u2[:, fl].mean()), t=t[::4].tolist(), NR2_curve=m[::4].tolist(), **extra)
-    print(f"[{time.time() - t0:.0f}s] {name:28s} J_T={res['J_T']:9.3f}  t_hit={res['t_hit']}  "
+               floor_Nu2=float(u2[:, fl].mean()), t=t[keep].tolist(), NR2_curve=m[keep].tolist(),
+               Nu2_curve=u2.mean(0)[keep].tolist(), **extra)
+    print(f"[{time.time() - t0:.0f}s] {name:28s} J_T={res['J_T']:9.3f}  A={res['A']:8.2f}±{res['A_se']:.2f}  t_hit={res['t_hit']}  "
           f"floor N<R2>={res['floor_NR2']:.4f}±{res['floor_NR2_se']:.4f}", file=sys.stderr, flush=True)
     return res
 
@@ -79,14 +91,14 @@ def summarize(name, t, R2, u2, **extra):
 out = dict(beta=a.beta, lam=a.lam, N=a.N, T=a.T, n_states=a.n_states, quantiles=a.quantiles, hit=a.hit, results=[])
 for d in a.stat:
     ra = json.loads((Path(d) / "args.json").read_text())
-    c = C.NeuralDelay(m=ra["m"], hidden=tuple(ra["hidden"]), tau_init=np.linspace(0.25, 1, ra["m"]) * T0,
+    c = C.NeuralDelay(m=ra["m"], hidden=tuple(h for h in ra["hidden"] if h > 0), tau_init=np.linspace(0.25, 1, ra["m"]) * T0,
                       tau_min=2 * ra["dt"], tau_max=2 * T0, u_max=2.0, dtype=DT)
     c.load_state_dict(torch.load(Path(d) / "ctrl.pt", map_location="cpu", weights_only=False))
     out["results"].append(summarize(Path(d).name, *run(c), kind="neural", run=str(d), init=ra.get("init", "incoherent")))
 for d in a.kur:
     ra = json.loads((Path(d) / "args.json").read_text())
     tau_max = min(ra["tau_max_periods"] * T0, (hl - 6) * bank["dt"])
-    c = C.NeuralDelay(m=ra["m"], hidden=tuple(ra["hidden"]), tau_init=np.linspace(0.25, 1, ra["m"]) * T0,
+    c = C.NeuralDelay(m=ra["m"], hidden=tuple(h for h in ra["hidden"] if h > 0), tau_init=np.linspace(0.25, 1, ra["m"]) * T0,
                       tau_min=2 * bank["dt"], tau_max=tau_max, u_max=ra["u_max"], dtype=DT)
     c.load_state_dict(torch.load(Path(d) / "ctrl.pt", map_location="cpu", weights_only=False))
     out["results"].append(summarize(Path(d).name, *run(c), kind="neural", run=str(d), init="train.py"))

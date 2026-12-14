@@ -39,7 +39,7 @@ ap.add_argument("--t-skip", type=float, default=50.0)
 ap.add_argument("--dt", type=float, default=0.02)
 ap.add_argument("--iters", type=int, default=300)
 ap.add_argument("--m", type=int, default=4)
-ap.add_argument("--hidden", type=int, nargs="+", default=[64, 64])
+ap.add_argument("--hidden", type=int, nargs="+", default=[64, 64], help="0 = no MLP (u = u_max tanh(a.x / u_max))")
 ap.add_argument("--lr", type=float, default=3e-3)
 ap.add_argument("--lr-tau", type=float, default=1e-2)
 ap.add_argument("--clip", type=float, default=1.0)
@@ -58,10 +58,12 @@ out.mkdir(parents=True, exist_ok=True)
 (out / "args.json").write_text(json.dumps(vars(a), indent=1))
 T0, beta = 2 * math.pi, a.beta * math.pi
 DT = torch.float64
-ctrl = C.NeuralDelay(m=a.m, hidden=tuple(a.hidden), tau_init=np.linspace(0.25, 1.0, a.m) * T0,
+ctrl = C.NeuralDelay(m=a.m, hidden=tuple(h for h in a.hidden if h > 0),  # --hidden 0: saturated linear tau_init=np.linspace(0.25, 1.0, a.m) * T0,
                      tau_min=2 * a.dt, tau_max=2 * T0, u_max=2.0, dtype=DT)
 with torch.no_grad():
     ctrl.lin.normal_(0, 0.05)
+    if not any(h > 0 for h in a.hidden):  # linear-only: same N(0, 0.05) start as the skip connection
+        ctrl.mlp[-1].weight.zero_()
 opt = torch.optim.Adam([
     {"params": [p for n, p in ctrl.named_parameters() if n != "theta"], "lr": a.lr},
     {"params": [ctrl.theta], "lr": a.lr_tau},

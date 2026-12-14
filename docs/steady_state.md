@@ -156,7 +156,98 @@ T = 600, average over [100, 600): `eval_long.py --incoherent --random-freq`.
 
 ## 5. Trained networks against the bound
 
-_(filled in from runs/ss_rf_beta*.json)_
+### 5.1 The clean protocol validates the theory at every β
+
+`runs/ss_rf_beta{0,0.25,0.5,0.75}.json` (`eval_long.py --incoherent --random-freq`,
+N = 2000, 64 starts, average over [100, 600)). Total cost J = N⟨R²⟩ + 0.1 N⟨u²⟩ of the
+H₂-optimal member of each family, simulation vs linear-noise theory:
+
+| β | LQG | proportional | single delay | Pyragas | 4-delay |
+|---|---|---|---|---|---|
+| 0 | 0.1471 | 0.1479 / 0.1481 | 0.1488 / 0.1491 | 0.2544 / 0.2535 | 0.1468 / 0.1470 |
+| π/4 | 0.2306 | 0.3435 / 0.3461 | 0.2377 / 0.2380 | 0.5504 / 0.5516 | 0.2307 / 0.2309 |
+| π/2 | 0.2252 | unstabilizable | 0.3406 / 0.3405 | 0.2503 / 0.2489 | 0.2275 / 0.2270 |
+| 3π/4 | 0.1416 | 0.1461 / 0.1453 | 0.1584 / 0.1578 | 0.1771 / 0.1760 | 0.1428 / 0.1420 |
+
+(sim / theory). Every entry agrees within 1 %, all four λ ∈ {0.03, 0.1, 0.3, 1} likewise
+(fig 8c). The 4-delay linear controller is within 1 % of the LQG bound at every β.
+
+The **memory-of-synchrony** artefact is visible in the same controllers run from
+synchrony on the quantile grid (`runs/eval_long_beta0.5.json`, window [1500, 2500)):
+at β = π/2 they all come out 10–45 % *below* their stationary values (e.g. single
+delay λ = 1: 0.250 vs 0.361). Below-theory values are the signature of fluctuations
+that have not yet switched on.
+
+### 5.2 Earlier networks: β-specific and away from the bound
+
+Networks trained with `train.py` (non-stationary windows from synchrony, TBPTT of
+5 time units) sit at their own linearization's H₂ cost in clean simulation
+(kur_n2000: 0.1265 ± 0.0014 vs 0.1267; ss_lam0.03: 0.154 vs 0.157), but that
+linearization is far from optimal:
+
+| network (β = 0) | λ | J, linearization (H₂) | J, simulation | LQG | gap |
+|---|---|---|---|---|---|
+| kur_n2000 | 0.1 | 0.169 | 0.169 | 0.147 | +15 % |
+| ss_lam0.03 | 0.03 | 0.165 | 0.163 | 0.123 | +35 % |
+| ss_lam0.1 | 0.1 | 0.205 | 0.201 | 0.147 | +39 % |
+| ss_lam0.3 | 0.3 | 0.305 | 0.299 | 0.204 | +49 % |
+| ss_lam1.0 | 1.0 | 0.636 | 0.623 | 0.349 | +82 % |
+
+They did not move far from their Pyragas initialisation.
+
+**No transfer across β.** kur_n2000 (trained at β = 0) leaves the network synchronized
+(N⟨R²⟩ ≈ 1700–1900, i.e. R ≈ 0.95) at β = π/4, π/2, 3π/4. This is linear, not a
+saturation effect. The spectral abscissa of its OA linearization, max Re λ of the
+delay-differential closed loop, is
+
+| β | 0 | π/4 | π/2 | 3π/4 |
+|---|---|---|---|---|
+| abscissa | −0.37 | +0.17 | +0.62 | +0.77 |
+
+A loop gain tuned at one actuation phase is a positive-feedback gain a quarter turn
+later. Fixed Pyragas (k = 1.5, τ = T₀/2) fails at π/2 for the same reason.
+
+**kur_n2000_beta0.5** (`train.py` at β = π/2, 600 iterations) found the
+right structure, derivative-like feedback u ≈ 6.76 X(t) − 6.34 X(t − 0.56): a phase lead of
+≈ 90° at ω₀. Its gain is twice too large: clean J = 0.172 + 0.1·2.215 = 0.394 vs LQG 0.225
+(+75 %).
+
+### 5.3 Training on the stationary objective reaches the bound
+
+`scripts/train_stationary.py`: same NeuralDelay architecture (m = 4 learnable delays,
+MLP 64-64, u_max = 2, zero at origin), trained by full BPTT through the OA + noise
+surrogate ż = (μ + iω₀)z − (K/2)|z|²z + ½e^{iβ}u + η, ⟨|η|²⟩ = 2Δ/N, 64 trajectories ×
+T = 200, loss over [50, 200), 400 Adam steps. The gap is the H₂ cost of the network's
+linearization at z = 0 relative to the LQG bound (`runs/stat_beta*/log.json`, fig 8b):
+
+| β | final gap | learned linearization |
+|---|---|---|
+| 0 | **+0.30 %** | a₀ = −2.92, a₁ = −0.28 @ 1.44 (prop. optimum a₀ = −3.01) |
+| π/2 | **+4.9 %** (still decreasing) | a₀ = +3.07, a₁ = −3.81 @ 0.51 |
+| 3π/4 | **+1.2 %** | a₀ = +5.31, a₁ = −1.14 @ 0.85 |
+
+The networks learn the LQG compensator itself, not just its cost. Compare
+k_net(iω) = a₀ + Σ aᵢ e^{−iωτᵢ} with k_LQG(s) = d₀ + c/(s − p) in the band that carries
+the noise:
+
+| β | k_LQG(s) | ω = 0.8 | ω = 1.0 | ω = 1.2 |
+|---|---|---|---|---|
+| 0 | −2.27 − 1.79/(s + 2.03) | 3.06∠175° vs 3.04∠174° | 2.98∠175° vs 3.00∠173° | 2.92∠175° vs 2.94∠172° |
+| π/2 | 6.51 − 23.2/(s + 3.16) | 1.74∠105° vs 1.78∠102° | 2.04∠95° vs 2.11∠94° | 2.31∠87° vs 2.43∠88° |
+| 3π/4 | 6.20 − 3.33/(s + 0.97) | 4.52∠11° vs 4.49∠22° | 4.75∠12° vs 4.85∠21° | 5.02∠12° vs 5.13∠19° |
+
+(net vs LQG). At β = π/2 the plant zero s_z = μ + ω₀ tan β is at infinity (relative
+degree 2), so the compensator must supply ≈ 90° of lead at ω₀. Its lag pole at
+s = −3.16 is far outside the band, so a delayed difference X(t) − X(t − τ) with
+ωτ ≈ 0.5 reproduces it. At 3π/4 the network keeps ≈ 10° less lead than LQG, which
+costs 1.2 %.
+
+So in the stationary regime the learning problem is solved: the network recovers
+the Kalman filter plus LQR, expressed through delays, from simulated trajectories alone.
+
+### 5.4 The transient from synchrony
+
+_(pending: linear-only control and second seed; see §5.4 once filled)_
 
 ## 6. Consequences for the project
 
