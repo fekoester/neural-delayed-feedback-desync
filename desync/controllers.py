@@ -1,0 +1,200 @@
+r"""Delayed-feedback controllers.
+
+Interface: a controller declares the delays it needs (`delays()`, shape (m,)
+shared or (B, m) per batch element, or None) and maps
+    (x_now (B,), x_del (B, m), t) -> u (B,)  [real]  or S (B,) [complex].
+`x_now`/`x_del` are the measured mean field X (or, if `needs_complex`, the
+privileged complex mean field Z = R e^{i Psi}).
+`max_delay` bounds the delays (sizes the history buffer).
+
+Sign convention: see systems.py. A real u enters as H_u = u e^{i beta}.
+In the OA linearisation (beta = 0), with u = a0 X(t) + sum_i a_i X(t - tau_i):
+    (lam - mu)^2 + w0^2 - (lam - mu)/2 * (a0 + sum_i a_i e^{-lam tau_i}) = 0,
+mu = K/2 - Delta. (stability.py solves this in general.)
+"""
+from __future__ import annotations
+
+import math
+
+import torch
+from torch import nn
+
+
+def _t(v, dtype=torch.float64):
+    return torch.as_tensor(v, dtype=dtype)
+
+
+class Controller(nn.Module):
+    needs_complex = False
+    max_delay = 0.0
+
+    def delays(self):
+        return None
+
+    def reset(self, batch, generator=None):
+        """Called at the start of each rollout (stateful controllers)."""
+
+
+class Zero(Controller):
+    def forward(self, x_now, x_del, t):
+        return torch.zeros_like(x_now.real)
+
+
+class Pyragas(Controller):
+    """u = K [X(t - tau) - X(t)].  K, tau: scalars or per-batch (B,)."""
+
+    def __init__(self, gain, tau, max_delay=None):
+        super().__init__()
+        self.register_buffer("gain", _t(gain))
+        self.register_buffer("tau", _t(tau))
+        self.max_delay = float(max_delay if max_delay is not None else self.tau.max())
+
+    def delays(self):
+        return self.tau.reshape(1) if self.tau.dim() == 0 else self.tau.reshape(-1, 1)
+
+    def forward(self, x_now, x_del, t):
+        return self.gain.to(x_now.dtype) * (x_del[:, 0] - x_now)
+
+
+class LinearDelay(Controller):
+    """u = a0 X(t) + sum_i a_i X(t - tau_i).
+    Rosenblum-Pikovsky: a0 = 0, single delay, u = K X(t - tau).
+    gains: (m+1,) or (B, m+1); taus: (m,) or (B, m)."""
+
+    def __init__(self, gains, taus, max_delay=None, learnable=False):
+        super().__init__()
+        gains, taus = _t(gains), _t(taus)
+        if learnable:
+            self.gains, self.taus = nn.Parameter(gains), nn.Parameter(taus)
+        else:
+            self.register_buffer("gains", gains)
+            self.register_buffer("taus", taus)
+        self.max_delay = float(max_delay if max_delay is not None else taus.max())
+
+    def delays(self):
+        return self.taus
+
+    def forward(self, x_now, x_del, t):
+        g = self.gains.to(x_now.dtype)
+        return g[..., 0] * x_now + (g[..., 1:] * x_del).sum(-1)
+
+
+class PHT(Controller):
+    r"""Popovych-Hauptmann-Tass nonlinear delayed feedback
+        S(t) = k Z(t)^2 conj(Z(t - tau)).
+    mode:
+      'analytic'      : Z from the privileged complex mean field (needs_complex).
+      'quarter_delay' : Z = X + iY reconstructed from the measured X alone,
+                        Y(t) ~ X(t - T/4) (exact for X = R cos(w0 t + const)),
+                        T = 2 pi / w0. Output complex S.
+    real_part=True: apply Re S = k[x_tau (x^2 - y^2) + 2 x y y_tau] as a real
+    stimulus (the form used for neuron models, e.g. BvdP / HR; Tass et al.).
+    """
+
+    def __init__(self, gain, tau, mode="analytic", omega0=None, max_delay=None,
+                 real_part=False):
+        super().__init__()
+        if mode not in ("analytic", "quarter_delay"):
+            raise ValueError(mode)
+        self.mode, self.real_part = mode, real_part
+        self.register_buffer("gain", _t(gain))
+        self.register_buffer("tau", _t(tau))
+        self.needs_complex = mode == "analytic"
+        self.quarter = None
+        if mode == "quarter_delay":
+            if omega0 is None:
+                raise ValueError("quarter_delay mode needs omega0")
+            self.quarter = 0.5 * math.pi / omega0
+        md = float(self.tau.max()) + (self.quarter or 0.0)
+        self.max_delay = float(max_delay if max_delay is not None else md)
+
+    def delays(self):
+        tau = self.tau.reshape(1) if self.tau.dim() == 0 else self.tau.reshape(-1, 1)
+        if self.mode == "quarter_delay":
+            q = torch.full_like(tau, self.quarter)
+            return torch.cat([q, tau, tau + q], -1)
+        return tau
+
+    def forward(self, x_now, x_del, t):
+        k = self.gain.to(x_now.real.dtype)
+        if self.mode == "analytic":
+            S = k * x_now * x_now * x_del[:, 0].conj()
+        else:
+            Z = torch.complex(x_now, x_del[:, 0])
+            Zd = torch.complex(x_del[:, 1], x_del[:, 2])
+            S = k * Z * Z * Zd.conj()
+        return S.real if self.real_part else S
+
+
+class NeuralDelay(Controller):
+    r"""u = u_max * tanh( [a.x + MLP(x) - MLP(0)] / u_max ),
+    x = (X(t), X(t - tau_1), ..., X(t - tau_m)) * in_scale,
+    tau_i = tau_min + (tau_max - tau_min) sigmoid(theta_i)  (learnable).
+
+    * zero_at_origin: u(0) = 0 exactly (non-invasive at the incoherent state).
+    * linear_skip: explicit linear part a, so the Jacobian at the origin
+      (which alone decides linear stability of R = 0) is easy to read off:
+      J = a + dMLP/dx(0).
+    """
+
+    def __init__(self, m=2, hidden=(64, 64), tau_init=None, tau_min=0.05,
+                 tau_max=10.0, in_scale=1.0, u_max=None, zero_at_origin=True,
+                 linear_skip=True, act=nn.SiLU, dtype=torch.float32):
+        super().__init__()
+        self.m, self.tau_min, self.tau_max = m, tau_min, tau_max
+        self.max_delay = tau_max
+        if tau_init is None:
+            tau_init = torch.linspace(tau_min, tau_max, m + 2)[1:-1]
+        p = (torch.as_tensor(tau_init, dtype=torch.float64) - tau_min) / (tau_max - tau_min)
+        p = p.clamp(1e-4, 1 - 1e-4)
+        self.theta = nn.Parameter(torch.log(p / (1 - p)).to(dtype))
+        layers, d = [], m + 1
+        for h in hidden:
+            layers += [nn.Linear(d, h, dtype=dtype), act()]
+            d = h
+        layers += [nn.Linear(d, 1, dtype=dtype)]
+        self.mlp = nn.Sequential(*layers)
+        self.lin = nn.Parameter(torch.zeros(m + 1, dtype=dtype)) if linear_skip else None
+        self.in_scale, self.u_max, self.zero_at_origin = in_scale, u_max, zero_at_origin
+
+    def delays(self):
+        return self.tau_min + (self.tau_max - self.tau_min) * torch.sigmoid(self.theta)
+
+    def features(self, x_now, x_del):
+        return torch.cat([x_now.unsqueeze(-1), x_del], -1) * self.in_scale
+
+    def forward(self, x_now, x_del, t):
+        dt_ = x_now.dtype
+        xf = self.features(x_now, x_del).to(self.theta.dtype)
+        u = self.mlp(xf)[..., 0]
+        if self.zero_at_origin:
+            u = u - self.mlp(torch.zeros(1, self.m + 1, dtype=xf.dtype, device=xf.device))[0, 0]
+        if self.lin is not None:
+            u = u + xf @ self.lin
+        if self.u_max is not None:
+            u = self.u_max * torch.tanh(u / self.u_max)
+        return u.to(dt_)
+
+
+class OUExcitation(Controller):
+    """Open-loop Ornstein-Uhlenbeck excitation u (std sigma, correlation time
+    tau_c), independent of the measurement: system-identification data."""
+
+    def __init__(self, sigma, tau_c, dt):
+        super().__init__()
+        self.sigma, self.tau_c, self.dt = sigma, tau_c, dt
+        self.u = None
+
+    def reset(self, batch, generator=None, dtype=torch.float64, device="cpu"):
+        self.gen = generator
+        self.u = self.sigma * torch.randn(batch, generator=generator, dtype=dtype,
+                                          device=device)
+
+    def forward(self, x_now, x_del, t):
+        if self.u is None or self.u.shape[0] != x_now.shape[0]:
+            self.reset(x_now.shape[0], dtype=x_now.dtype, device=x_now.device)
+        a = math.exp(-self.dt / self.tau_c)
+        u = self.u
+        self.u = a * u + self.sigma * math.sqrt(1 - a * a) * torch.randn(
+            u.shape, generator=self.gen, dtype=u.dtype, device=u.device)
+        return u
