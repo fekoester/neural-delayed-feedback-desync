@@ -31,6 +31,10 @@ from desync import controllers as C  # noqa: E402
 from desync import datasets as ds  # noqa: E402
 from desync import presets, simulate  # noqa: E402
 from desync import stability as st  # noqa: E402
+from desync.graphed import SegmentRollout, segment_weights  # noqa: E402
+
+GRAPH_PARAMS = {"kuramoto": ("omega", "K", "beta"),
+                "ott_antonsen": ("w0", "K", "Delta", "beta")}
 
 
 def get_args():
@@ -58,6 +62,12 @@ def get_args():
     ap.add_argument("--log-every", type=int, default=10)
     ap.add_argument("--eval-T", type=float, default=400.0)
     ap.add_argument("--out", default="runs/run")
+    ap.add_argument("--graph", action="store_true",
+                    help="capture each TBPTT segment (fwd+bwd) as a CUDA/HIP graph "
+                         "(desync/graphed.py); on CPU runs the same functional path eagerly")
+    ap.add_argument("--resume", action="store_true", help="continue from OUT/ckpt.pt")
+    ap.add_argument("--max-minutes", type=float, default=None,
+                    help="stop training after this wall time (then evaluate)")
     return ap.parse_args()
 
 
@@ -111,9 +121,42 @@ def main():
         {"params": [ctrl.theta], "lr": a.lr_tau},
     ])
 
-    log = []
+    log, it0 = [], 0
+    ck = outdir / "ckpt.pt"
+    if a.resume and ck.exists():
+        state = torch.load(ck, weights_only=False, map_location=dev)
+        ctrl.load_state_dict(state["ctrl"]); opt.load_state_dict(state["opt"])
+        it0 = state["it"] + 1
+        if (outdir / "log.json").exists():
+            log = json.loads((outdir / "log.json").read_text())
+        print(f"resumed from it {state['it']}", flush=True)
+
+    def save(it):
+        (outdir / "log.json").write_text(json.dumps(log))
+        torch.save(ctrl.state_dict(), outdir / "ctrl.pt")
+        torch.save(dict(ctrl=ctrl.state_dict(), opt=opt.state_dict(), it=it), ck)
+
+    def report(it, L, R2, u2, gn, extra=""):
+        lr = linear_report(ctrl, info0)
+        rec = dict(it=it, L=L, R2=R2, u2=u2, grad_norm=float(gn),
+                   t=time.time() - t_start, **lr)
+        log.append(rec)
+        msg = (f"it {it:5d} L {L:.4e} R2 {R2:.4e} u2 {u2:.3e} "
+               f"|g| {rec['grad_norm']:.2e} tau {np.round(lr['taus'], 2).tolist()} "
+               f"a0 {lr['a0']:+.3f} a {np.round(lr['a'], 3).tolist()}")
+        if "oa_abscissa" in lr:
+            msg += f" OA-abscissa {lr['oa_abscissa']:+.4f}"
+        print(msg + f"  [{rec['t']:.0f}s{extra}]", flush=True)
+
     t_start = time.time()
-    for it in range(a.iters + 1):
+    if a.graph:
+        it = train_graphed(a, ctrl, opt, bank, n_bank, dev, DT, tau_max, it0, t_start,
+                           report, save)
+    for it in ([] if a.graph else range(it0, a.iters + 1)):
+        if a.max_minutes and time.time() - t_start > 60 * a.max_minutes:
+            print(f"time budget reached at it {it}", flush=True)
+            save(it - 1)
+            break
         idx = torch.randint(0, n_bank, (a.batch,))
         sysm, info, x, Xh, Zh = ds.load_bank(bank, idx=idx, device=dev, dtype=DT)
         sim = simulate.Simulator(sysm, ctrl, dt=info["dt"], differentiable=True,
@@ -133,22 +176,12 @@ def main():
         gn = torch.nn.utils.clip_grad_norm_(ctrl.parameters(), a.clip)
         opt.step()
 
-        if it % a.log_every == 0:
-            lr = linear_report(ctrl, info)
-            rec = dict(it=it, L=tot["L"], R2=float(ro.terms["R2"].mean()),
-                       u2=float(ro.terms["u2"].mean()), grad_norm=float(gn),
-                       t=time.time() - t_start, **lr)
-            log.append(rec)
-            msg = (f"it {it:5d} L {rec['L']:.4e} R2 {rec['R2']:.4e} u2 {rec['u2']:.3e} "
-                   f"|g| {rec['grad_norm']:.2e} tau {np.round(lr['taus'], 2).tolist()} "
-                   f"a0 {lr['a0']:+.3f} a {np.round(lr['a'], 3).tolist()}")
-            if "oa_abscissa" in lr:
-                msg += f" OA-abscissa {lr['oa_abscissa']:+.4f}"
-            print(msg + f"  [{rec['t']:.0f}s]", flush=True)
-            (outdir / "log.json").write_text(json.dumps(log))
-            torch.save(ctrl.state_dict(), outdir / "ctrl.pt")
+        if it % a.log_every == 0 or it == a.iters:
+            report(it, tot["L"], float(ro.terms["R2"].mean()), float(ro.terms["u2"].mean()), gn)
+            save(it)
 
     # ---------------------------------------------------------------- eval
+    _, info = presets.make_system(a.system, 1, a.N)
     with torch.no_grad():
         idx = torch.arange(min(n_bank, 64))
         sysm, info, x, Xh, Zh = ds.load_bank(bank, idx=idx, device=dev, dtype=DT)
@@ -161,6 +194,69 @@ def main():
     (outdir / "eval.json").write_text(json.dumps(ev, indent=2))
     torch.save(dict(t=ro.t, R=ro.R.cpu(), X=ro.X.cpu(), u=ro.u.cpu()), outdir / "eval_traces.pt")
     print("EVAL", json.dumps(ev), flush=True)
+
+
+def train_graphed(a, ctrl, opt, bank, n_bank, dev, DT, tau_max, it0, t_start, report, save):
+    """Training loop with one captured graph per TBPTT segment (fwd + bwd)."""
+    name = bank["name"]
+    if name not in GRAPH_PARAMS:
+        raise SystemExit(f"--graph not implemented for {name}")
+    pnames = GRAPH_PARAMS[name]
+
+    def batch():
+        idx = torch.randint(0, n_bank, (a.batch,))
+        sysm, info, x, Xh, Zh = ds.load_bank(bank, idx=idx, device=dev, dtype=DT)
+        nsc = sysm.noise_scale(info["dt"])
+        params = tuple(getattr(sysm, n).contiguous() for n in pnames)
+        return sysm, info, x.contiguous(), Xh, nsc, params
+
+    sysm, info, x, Xh, nsc, params = batch()
+    dt = info["dt"]
+    Lh = SegmentRollout.hist_len(tau_max, dt)
+    if Xh.shape[1] < Lh:
+        raise SystemExit(f"bank history too short: {Xh.shape[1]} < {Lh}")
+    noisy = nsc is not None
+    rdt = torch.empty(0, dtype=DT).real.dtype
+    nsc_t = (nsc if noisy else torch.zeros(a.batch, 1, dtype=rdt, device=dev)).contiguous()
+    n_total = int(round(a.T / dt))
+    W = segment_weights(n_total, a.tbptt, int(round(a.t_skip / dt)), rdt, dev)
+    seg = SegmentRollout(sysm, ctrl, dt, a.tbptt, Lh, pnames, noisy=noisy)
+    H = Xh[:, -Lh:].contiguous()
+    use_graph = dev.type == "cuda"
+    t0 = time.time()
+    if use_graph:
+        fn = torch.cuda.make_graphed_callables(seg, (x, H, W[0].clone(), nsc_t, *params))
+        torch.cuda.synchronize()
+        print(f"captured segment graph ({a.tbptt} steps fwd+bwd, {W.shape[0]} segments/episode) "
+              f"in {time.time() - t0:.1f}s; peak mem {torch.cuda.max_memory_allocated() / 1e9:.2f} GB",
+              flush=True)
+    else:
+        fn = seg
+    it = it0
+    for it in range(it0, a.iters + 1):
+        if a.max_minutes and time.time() - t_start > 60 * a.max_minutes:
+            print(f"time budget reached at it {it}", flush=True)
+            save(it - 1)
+            return it - 1
+        ti = time.time()
+        if it > it0:
+            sysm, info, x, Xh, nsc, params = batch()
+            H = Xh[:, -Lh:].contiguous()
+            if noisy:
+                nsc_t = nsc.contiguous()
+        opt.zero_grad(set_to_none=True)
+        Lsum, R2s, u2s = 0.0, 0.0, 0.0
+        for s in range(W.shape[0]):
+            x, H, R2, u2, _ = fn(x, H, W[s], nsc_t, *params)
+            L = (R2 + a.lam * u2).mean()
+            L.backward()
+            Lsum += L.item(); R2s += float(R2.detach().mean()); u2s += float(u2.detach().mean())
+        gn = torch.nn.utils.clip_grad_norm_(ctrl.parameters(), a.clip)
+        opt.step()
+        if it % a.log_every == 0 or it == a.iters:
+            report(it, Lsum, R2s, u2s, gn, extra=f", {time.time() - ti:.2f}s/it")
+            save(it)
+    return it
 
 
 if __name__ == "__main__":

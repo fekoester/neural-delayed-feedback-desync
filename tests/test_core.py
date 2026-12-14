@@ -168,3 +168,65 @@ def test_pht_residual_matches_exact_oa_rotating_solution():
 def test_literature_presets_build(name):
     sysm, info = presets.make_system(name, B=1, N=50)
     assert sysm.N == 50 and info["dt"] > 0
+
+
+# ---------------------------------------------------------------- graphed segment
+def _graphed_setup(noisy, dtype=torch.float64):
+    from desync import presets, simulate, controllers as Cc
+    from desync.graphed import SegmentRollout, segment_weights
+    torch.manual_seed(0)
+    B, N, dt = 3, 64, 0.02
+    sysm, info = presets.make_system("kuramoto", B, N, dtype=dtype, D=0.01 if noisy else 0.0)
+    ctrl = Cc.NeuralDelay(m=3, hidden=(16,), tau_init=[1.0, 2.5, 4.0], tau_min=2 * dt,
+                          tau_max=6.0, u_max=2.0, dtype=dtype)
+    with torch.no_grad():
+        ctrl.lin.normal_(0, 0.3)
+    sim0 = simulate.Simulator(sysm, dt=dt, max_delay=6.0)
+    x0 = sim0.warmup(sysm.init_state(spread=0.3), 10.0)
+    Xh = sim0.hist.to_tensor()
+    return sysm, ctrl, dt, x0, Xh, SegmentRollout, segment_weights
+
+
+def test_graphed_segment_matches_simulator():
+    from desync import simulate
+    sysm, ctrl, dt, x0, Xh, SegmentRollout, segment_weights = _graphed_setup(False)
+    n_total, nseg, n_skip, lam = 60, 20, 10, 0.3
+    # reference: eager simulator with TBPTT
+    sim = simulate.Simulator(sysm, ctrl, dt=dt, max_delay=(Xh.shape[1] - 5) * dt,
+                             differentiable=True)
+    sim.load_history(Xh)
+    ctrl.zero_grad()
+    tot = []
+    def cb(seg):
+        L = (seg["R2"] + lam * seg["u2"]).mean(); L.backward(); tot.append(L.item())
+    sim.run(x0.clone(), n_total * dt, t_skip=n_skip * dt, tbptt=nseg, segment_callback=cb,
+            record=False)
+    g_ref = {n: p.grad.clone() for n, p in ctrl.named_parameters()}
+    # functional segments
+    Lh = SegmentRollout.hist_len(ctrl.tau_max, dt)
+    seg = SegmentRollout(sysm, ctrl, dt, nseg, Lh, ["omega", "K", "beta"])
+    W = segment_weights(n_total, nseg, n_skip, torch.float64, "cpu")
+    ctrl.zero_grad()
+    x, H, tot2 = x0.clone(), Xh[:, -Lh:].clone(), []
+    for s in range(W.shape[0]):
+        x, H, R2, u2, _ = seg(x, H, W[s], None, sysm.omega, sysm.K, sysm.beta)
+        L = (R2 + lam * u2).mean(); L.backward(); tot2.append(L.item())
+    assert np.allclose(tot, tot2, rtol=1e-10, atol=1e-14)
+    for n, p in ctrl.named_parameters():
+        assert torch.allclose(p.grad, g_ref[n], rtol=1e-8, atol=1e-12), n
+
+
+def test_graphed_segment_noise_statistics():
+    """Noisy path runs and the noise has the right amplitude (one Heun step)."""
+    sysm, ctrl, dt, x0, Xh, SegmentRollout, segment_weights = _graphed_setup(True)
+    Lh = SegmentRollout.hist_len(ctrl.tau_max, dt)
+    seg = SegmentRollout(sysm, ctrl, dt, 1, Lh, ["omega", "K", "beta"], noisy=True)
+    seg_det = SegmentRollout(sysm, ctrl, dt, 1, Lh, ["omega", "K", "beta"], noisy=False)
+    nsc = sysm.noise_scale(dt)
+    W = torch.ones(1, dtype=torch.float64)
+    with torch.no_grad():
+        xa = seg(x0, Xh[:, -Lh:], W, nsc, sysm.omega, sysm.K, sysm.beta)[0]
+        xb = seg_det(x0, Xh[:, -Lh:], W, nsc, sysm.omega, sysm.K, sysm.beta)[0]
+    d = torch.remainder(xa - xb + math.pi, 2 * math.pi) - math.pi
+    # increment std ~ sqrt(2 D dt) up to O(dt) drift corrections
+    assert abs(d.std().item() / math.sqrt(2 * 0.01 * dt) - 1) < 0.15
