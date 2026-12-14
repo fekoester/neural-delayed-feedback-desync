@@ -28,8 +28,13 @@ def main():
     ap.add_argument("--out", default="data")
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--only", nargs="*")
+    ap.add_argument("--dtype", default=None, choices=["float32", "float64"],
+                    help="default: float64 on cpu, float32 on cuda/rocm")
     a = ap.parse_args()
     S, out, dev = SCALES[a.scale], Path(a.out) / a.scale, a.device
+    dt_name = a.dtype or ("float64" if dev == "cpu" else "float32")
+    DT = getattr(torch, dt_name)
+    print(f"device={dev} dtype={dt_name} torch={torch.__version__}", flush=True)
     torch.set_num_threads(max(1, torch.get_num_threads()))
     kp = presets.PRESETS["kuramoto"]
     T0 = 2 * math.pi / kp["w0"]
@@ -38,29 +43,29 @@ def main():
 
     jobs = {
         "oa_bank": lambda: ds.sync_bank("ott_antonsen", S["B_bank"], T_trans=S["T_trans"],
-                                        device=dev, out=out / "bank_ott_antonsen.pt"),
+                                        device=dev, dtype=DT, out=out / "bank_ott_antonsen.pt"),
         "kuramoto_bank": lambda: ds.sync_bank("kuramoto", S["B_bank"], S["N"], T_trans=S["T_trans"],
-                                              device=dev, out=out / "bank_kuramoto.pt"),
+                                              device=dev, dtype=DT, out=out / "bank_kuramoto.pt"),
         "kuramoto_noisy_bank": lambda: ds.sync_bank("kuramoto", S["B_bank"], S["N"],
-                                                    T_trans=S["T_trans"], device=dev, D=0.01,
+                                                    T_trans=S["T_trans"], device=dev, dtype=DT, D=0.01,
                                                     quantiles=False,
                                                     out=out / "bank_kuramoto_noisy.pt"),
         "sl_bank": lambda: ds.sync_bank("stuart_landau", S["B_bank"] // 2, S["N_small"],
-                                        T_trans=S["T_trans"], device=dev,
+                                        T_trans=S["T_trans"], device=dev, dtype=DT,
                                         out=out / "bank_stuart_landau.pt"),
         "bvdp_bank": lambda: ds.sync_bank("bvdp", S["B_bank"] // 2, S["N_small"],
-                                          T_trans=max(S["T_trans"], 1000.0), device=dev,
+                                          T_trans=max(S["T_trans"], 1000.0), device=dev, dtype=DT,
                                           out=out / "bank_bvdp.pt"),
         "hr_bank": lambda: ds.sync_bank("hindmarsh_rose", S["B_bank"] // 2, S["N_small"],
-                                        T_trans=max(S["T_trans"], 2000.0), device=dev,
+                                        T_trans=max(S["T_trans"], 2000.0), device=dev, dtype=DT,
                                         out=out / "bank_hindmarsh_rose.pt"),
-        "kuramoto_free": lambda: ds.free_traces("kuramoto", 4, S["N"], T=1000.0, device=dev,
+        "kuramoto_free": lambda: ds.free_traces("kuramoto", 4, S["N"], T=1000.0, device=dev, dtype=DT,
                                                 out=out / "free_kuramoto.pt"),
-        "bvdp_free": lambda: ds.free_traces("bvdp", 4, S["N_small"], T=2000.0, device=dev,
+        "bvdp_free": lambda: ds.free_traces("bvdp", 4, S["N_small"], T=2000.0, device=dev, dtype=DT,
                                             out=out / "free_bvdp.pt"),
         "hr_free": lambda: ds.free_traces("hindmarsh_rose", 4, S["N_small"], T=2000.0,
-                                          device=dev, out=out / "free_hindmarsh_rose.pt"),
-        "kuramoto_sysid": lambda: ds.sysid(out / "bank_kuramoto.pt", T=S["sysid_T"], device=dev,
+                                          device=dev, dtype=DT, out=out / "free_hindmarsh_rose.pt"),
+        "kuramoto_sysid": lambda: ds.sysid(out / "bank_kuramoto.pt", T=S["sysid_T"], device=dev, dtype=DT,
                                            out=out / "sysid_kuramoto.pt"),
         "oa_chart_pyragas": lambda: ds.oa_chart("pyragas", np.linspace(-1, 1, S["chart_n"][0]),
                                                 np.linspace(0.05, 2 * T0, S["chart_n"][1]),
@@ -72,16 +77,16 @@ def main():
                                            out=out / "oa_chart_rp.pt"),
         "oa_sweep_pyragas": lambda: ds.baseline_sweep(out / "bank_ott_antonsen.pt", "pyragas",
                                                       gains, taus, T=S["sweep_T"],
-                                                      t_skip=S["sweep_T"] / 2, device=dev,
+                                                      t_skip=S["sweep_T"] / 2, device=dev, dtype=DT,
                                                       out=out / "sweep_oa_pyragas.pt"),
         "kuramoto_sweep_pyragas": lambda: ds.baseline_sweep(out / "bank_kuramoto.pt", "pyragas",
                                                             gains, taus, T=S["sweep_T"],
-                                                            t_skip=S["sweep_T"] / 2, device=dev,
+                                                            t_skip=S["sweep_T"] / 2, device=dev, dtype=DT,
                                                             out=out / "sweep_kuramoto_pyragas.pt"),
         "kuramoto_sweep_pht": lambda: ds.baseline_sweep(out / "bank_kuramoto.pt", "pht_quarter",
                                                         np.linspace(0, 4, S["sweep_n"][0]), taus,
                                                         T=S["sweep_T"], t_skip=S["sweep_T"] / 2,
-                                                        device=dev,
+                                                        device=dev, dtype=DT,
                                                         out=out / "sweep_kuramoto_pht.pt"),
     }
     for name, job in jobs.items():

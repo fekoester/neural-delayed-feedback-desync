@@ -100,7 +100,10 @@ def load_bank(path_or_obj, *, idx=None, repeat=None, device="cpu", dtype=None):
             over[key] = rep(over[key])
     B = state.shape[0]
     if dtype is not None:
-        state = state.to(dtype if not state.is_complex() else state.dtype)
+        cplx = torch.complex64 if dtype == torch.float32 else torch.complex128
+        state = state.to(cplx if state.is_complex() else dtype)
+        Xh = Xh.to(dtype)
+        Zh = Zh.to(cplx)
     if key:
         over[key] = over[key].to(device=device, dtype=dtype or over[key].dtype)
     sysm, info = presets.make_system(obj["name"], B, obj["N"], device=device,
@@ -132,7 +135,7 @@ def free_traces(name, B, N=None, *, T=2000.0, T_trans=500.0, record_dt=0.1,
 
 
 def sysid(bank, *, sigmas=(0.02, 0.05, 0.1), tau_c=0.5, T=500.0, record_dt=0.05,
-          per_sigma=4, seed=0, device="cpu", out=None):
+          per_sigma=4, seed=0, device="cpu", dtype=None, out=None):
     """Open-loop OU excitation from synchronized initial states."""
     obj_b = torch.load(bank, weights_only=False) if isinstance(bank, (str, Path)) else bank
     Bb = obj_b["state"].shape[0]
@@ -140,7 +143,7 @@ def sysid(bank, *, sigmas=(0.02, 0.05, 0.1), tau_c=0.5, T=500.0, record_dt=0.05,
     res = {}
     g = torch.Generator(device=device).manual_seed(seed)
     for sg in sigmas:
-        sysm, info, x, Xh, _ = load_bank(obj_b, idx=idx, device=device)
+        sysm, info, x, Xh, _ = load_bank(obj_b, idx=idx, device=device, dtype=dtype)
         ctrl = C.OUExcitation(sg, tau_c, info["dt"])
         sim = simulate.Simulator(sysm, ctrl, dt=info["dt"], generator=g)
         rec = max(1, int(round(record_dt / info["dt"])))
@@ -172,14 +175,14 @@ def make_controller(kind, gain, tau, info):
 
 
 def baseline_sweep(bank, kind, gains, taus, *, ic=0, T=400.0, t_skip=200.0,
-                   record_dt=1.0, seed=0, device="cpu", out=None):
+                   record_dt=1.0, seed=0, device="cpu", dtype=None, out=None):
     """Closed-loop sweep over the grid gains x taus from one synchronized IC
     (bank element `ic`). Returns maps of <R^2>, <u^2>, <X^2>, final R."""
     obj_b = torch.load(bank, weights_only=False) if isinstance(bank, (str, Path)) else bank
     G, Tt = np.meshgrid(np.asarray(gains, float), np.asarray(taus, float), indexing="ij")
     gb, tb = torch.tensor(G.ravel()), torch.tensor(Tt.ravel())
     nb = gb.numel()
-    sysm, info, x, Xh, Zh = load_bank(obj_b, idx=[ic], repeat=nb, device=device)
+    sysm, info, x, Xh, Zh = load_bank(obj_b, idx=[ic], repeat=nb, device=device, dtype=dtype)
     ctrl = make_controller(kind, gb.to(device), tb.to(device), info)
     g = torch.Generator(device=device).manual_seed(seed)
     sim = simulate.Simulator(sysm, ctrl, dt=info["dt"], generator=g,
