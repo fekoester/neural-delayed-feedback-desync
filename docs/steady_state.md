@@ -245,9 +245,54 @@ costs 1.2 %.
 So in the stationary regime the learning problem is solved: the network recovers
 the Kalman filter plus LQR, expressed through delays, from simulated trajectories alone.
 
-### 5.4 The transient from synchrony
+### 5.4 The transient from synchrony: theory
 
-_(pending: linear-only control and second seed; see §5.4 once filled)_
+Away from z = 0 the linear-noise model no longer applies, and the network has to be brought from
+R ≈ 0.71 down to the noise floor. Noise is irrelevant there (signal/noise ~ N R² ≫ 1), so
+the N → ∞ OA equation governs it:
+
+  ż = (−Δ + iω₀) z + (K/2)(z − |z|² z) + ½ (H − H̄ z²),  H = u e^{iβ},  |u| ≤ u_max = 2,
+
+with cost A = N ∫₀^∞ (|z|² + λu²) dt from |z₀| = √(1 − 2Δ/K). Two facts follow.
+
+**(i) β drops out.** z ↦ z e^{−iβ} maps the problem at β to the problem at 0, with the initial
+phase shifted. Averaged over initial phases, the optimal transient cost is the same for every β.
+
+**(ii) The optimal transient feedback is linear plus saturation.** Rotating-wave averaging
+with z = r e^{iψ} gives
+
+  ṙ = μr − (K/2)r³ + ½(1 − r²) ⟨u cos(ψ − β)⟩_ψ.
+
+For a given drive v = −⟨u cos⟩, Cauchy–Schwarz gives ⟨u²⟩ ≥ 2v², with equality for a sinusoidal u.
+The HJB equation
+
+  0 = min_v [ r² + 2λv² + V′(r) (f(r) − ½(1 − r²) v) ],  f = μr − (K/2)r³,
+
+is solved by v* = 2[f + √(f² + r²(1 − r²)²/(8λ))]/(1 − r²). Since f(r₀) ≈ 0 and f/r ≪ (8λ)^{-1/2},
+the (1 − r²) actuation loss cancels: v* ≈ 2r/√(8λ). The optimal amplitude feedback is
+**linear in r**, with gain g = 4(μ + √(μ² + 1/(8λ))) ≈ 4.68. That matches the full-state
+LQR gain from the CARE (|K_c| = 4.75), which is β-independent by the R_β covariance of §2. With
+|u| ≤ 2 the solution is the same law, clipped, u = −clip(g r cos(ψ − β), ±2). The clip binds for
+r ≳ 0.43, and solving the HJB with the clip shows it costs ≈ 1.6 %.
+
+Exact (non-averaged) OA numbers, `scripts/oa_transient_bound.py` (24 initial phases, Heun,
+dt = 0.01, T = 25):
+
+| controller (full state, N → ∞) | A = N∫(R² + λu²)dt |
+|---|---|
+| LQR gain K_c (CARE), saturated at 2 | A_LQR |
+| best saturated linear full-state feedback | A_lin |
+| open-loop optimum per phase = best of *all* controllers | A* |
+
+(filled in from `runs/oa_transient_bound.json` below). A* is a lower bound for any controller,
+neural or not, in the N → ∞ limit, and A_lin is within ≈ 1 % of it. **So nonlinearity cannot help
+the transient either, beyond saturation.** An output-feedback controller (X only) pays
+for estimating the quadrature Im z from X. A finite network adds the finite-N fluctuations and
+the initial transient of the incoherent fluctuations (§4).
+
+### 5.5 The transient from synchrony: trained controllers
+
+_(pending)_
 
 ## 6. Consequences for the project
 
