@@ -47,7 +47,6 @@ class SegmentRollout(nn.Module):
         self.dt, self.n, self.L = float(dt), int(n_steps), int(hist_len)
         self.param_names = tuple(param_names)
         self.noisy, self.record_every = bool(noisy), int(record_every)
-        self.register_buffer("offs", torch.arange(-1, 3), persistent=False)
 
     @staticmethod
     def hist_len(max_delay, dt):
@@ -65,7 +64,8 @@ class SegmentRollout(nn.Module):
         pos = tau / dt
         k = torch.floor(pos.detach()).clamp(1, L - 3)
         w = catmull_rom_weights(pos - k).to(H.dtype)      # (m, 4), carries d/dtau
-        lags = k.long().unsqueeze(-1) + self.offs         # (m, 4)
+        offs = torch.arange(-1, 3, device=H.device)       # on-device: capture-safe
+        lags = k.long().unsqueeze(-1) + offs              # (m, 4)
         m = lags.shape[0]
         S = H
         R2 = H.new_zeros(B)
