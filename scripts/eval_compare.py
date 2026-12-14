@@ -30,23 +30,34 @@ ap.add_argument("--gains", type=float, nargs="+", default=[0.25, 0.5, 1.0, 1.5, 
 ap.add_argument("--taus", type=float, nargs="+", default=[1.5 * 2 * math.pi])
 ap.add_argument("--n-states", type=int, default=64)
 ap.add_argument("--device", default="cuda")
+ap.add_argument("--bank-run", default=None,
+                help="rebuild the evaluation bank from this run's args.json instead (e.g. to score "
+                     "a run trained on a desync bank on the original synchronized states)")
+ap.add_argument("--no-neural", action="store_true", help="Pyragas grid only")
+ap.add_argument("--no-pyragas", action="store_true")
 a = ap.parse_args()
 run = Path(a.run)
 ra = json.loads((run / "args.json").read_text())
+rb = json.loads((Path(a.bank_run or run) / "args.json").read_text())
 dev = torch.device(a.device)
 DT = getattr(torch, ra["dtype"] or ("float64" if a.device == "cpu" else "float32"))
 torch.manual_seed(ra["seed"])
 
-_, info0 = presets.make_system(ra["system"], 1, ra["N"])
+_, info0 = presets.make_system(rb["system"], 1, rb["N"])
 period = info0.get("period") or 2 * math.pi
-tau_max = ra["tau_max_periods"] * period
-if ra["bank"]:
-    bank = torch.load(ra["bank"], weights_only=False)
+tau_max_b = rb["tau_max_periods"] * period
+if rb["bank"]:
+    bank = torch.load(rb["bank"], weights_only=False)
 else:
-    bank, _ = ds.sync_bank(ra["system"], ra["bank_size"], ra["N"], T_trans=600.0,
-                           max_delay=tau_max + 5 * info0["dt"], device=dev, dtype=DT)
-hist_len = bank["X_hist"].shape[1]
-tau_max = min(tau_max, (hist_len - 6) * bank["dt"])
+    bank, _ = ds.sync_bank(rb["system"], rb["bank_size"], rb["N"], T_trans=600.0,
+                           max_delay=tau_max_b + 5 * info0["dt"], device=dev, dtype=DT)
+# controller geometry exactly as in the run's own train.py (its own bank's history)
+tau_max = ra["tau_max_periods"] * period
+if ra["bank"] and Path(ra["bank"]).exists():
+    hl = torch.load(ra["bank"], weights_only=False)["X_hist"].shape[1]
+else:
+    hl = bank["X_hist"].shape[1]
+tau_max = min(tau_max, (hl - 6) * bank["dt"])
 idx = torch.arange(min(bank["state"].shape[0], a.n_states))
 S = len(idx)
 
@@ -75,17 +86,18 @@ def summary(R2, u2, N):
                 Nu2=float(N * u2.mean()), Nu2_se=N * se(u2))
 
 
-N = ra["N"]
-out = dict(run=str(run), N=N, n_states=S, eval_T=ra["eval_T"], results=[])
+N = rb["N"]
+out = dict(run=str(run), bank_run=str(a.bank_run or run), N=N, n_states=S, eval_T=ra["eval_T"],
+           results=[])
 t0 = time.time()
-for name, c in [("neural", ctrl), ("neural_linearized", lin)]:
+for name, c in ([] if a.no_neural else [("neural", ctrl), ("neural_linearized", lin)]):
     R2, u2, info = evaluate(c)
     out["results"].append(dict(controller=name, **summary(R2, u2, N)))
     print(f"[{time.time() - t0:.0f}s] {name}: {out['results'][-1]}", file=sys.stderr, flush=True)
 
-p = info["params"]
+p = presets.make_system(rb["system"], 1, rb["N"])[1]["params"]
 G = len(a.gains)
-for tau in a.taus:
+for tau in ([] if a.no_pyragas else a.taus):
     gains = torch.tensor(a.gains, dtype=torch.float64).repeat(S)  # b = s*G + g
     py = C.Pyragas(gains.to(dev), torch.full_like(gains, tau).to(dev)).to(dev)
     R2, u2, _ = evaluate(py, repeat=G)

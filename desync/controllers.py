@@ -160,6 +160,22 @@ class NeuralDelay(Controller):
     def delays(self):
         return self.tau_min + (self.tau_max - self.tau_min) * torch.sigmoid(self.theta)
 
+    @torch.no_grad()
+    def init_linear(self, a0, a, taus=None, mlp_scale=1e-2):
+        """Start from a given linear delayed feedback u = a0 X + sum a_i X(t - tau_i):
+        set the delays (if given) and the linear skip, and shrink the MLP's output
+        layer so the nonlinear part starts small but still receives gradients.
+        E.g. Pyragas u = k [X(t - tau) - X(t)]: a0 = -k, a = (k, 0, ...)."""
+        if self.lin is None:
+            raise ValueError("init_linear needs linear_skip=True")
+        if taus is not None:
+            p = (torch.as_tensor(taus, dtype=torch.float64) - self.tau_min) / (self.tau_max - self.tau_min)
+            p = p.clamp(1e-4, 1 - 1e-4)
+            self.theta.copy_(torch.log(p / (1 - p)).to(self.theta))
+        self.lin.copy_(torch.as_tensor([a0, *a], dtype=self.lin.dtype))
+        self.mlp[-1].weight.mul_(mlp_scale)
+        self.mlp[-1].bias.mul_(mlp_scale)
+
     def features(self, x_now, x_del):
         return torch.cat([x_now.unsqueeze(-1), x_del], -1) * self.in_scale
 

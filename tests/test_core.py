@@ -256,3 +256,18 @@ def test_stateful_segment_matches_functional():
     assert torch.allclose(st_.state()[0], x)
     for a_, b_ in zip(g_ref, [q.grad for q in ctrl.parameters()]):
         assert torch.allclose(a_, b_, rtol=1e-10, atol=1e-14)
+
+
+def test_neural_init_linear_reproduces_pyragas():
+    k, tau = 1.5, math.pi
+    ctrl = C.NeuralDelay(m=4, hidden=(16, 16), tau_init=[1.0, 2.0, 4.0, 6.0], tau_min=0.04,
+                         tau_max=12.0, u_max=2.0, dtype=torch.float64)
+    ctrl.init_linear(-k, [0.0, k, 0.0, 0.0], [1.0, tau, 4.0, 6.0], mlp_scale=0.0)
+    assert torch.allclose(ctrl.delays()[1], torch.tensor(tau, dtype=torch.float64), atol=1e-9)
+    py = C.Pyragas(k, tau)
+    x_now = 0.01 * torch.randn(7)
+    x_del = 0.01 * torch.randn(7, 4)
+    u_py = py(x_now, x_del[:, 1:2], 0.0)
+    assert torch.allclose(ctrl(x_now, x_del, 0.0), u_py, rtol=1e-3, atol=1e-9)  # 2 tanh(u/2) = u (1 - u^2/12 ...)
+    a0, a, taus = st.linearize_controller(ctrl)
+    assert np.allclose([a0, *a], [-k, 0, k, 0, 0], atol=1e-12)

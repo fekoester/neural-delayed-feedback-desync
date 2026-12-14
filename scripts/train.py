@@ -68,6 +68,10 @@ def get_args():
     ap.add_argument("--no-capture", action="store_true",
                     help="with --graph: run the functional segment eagerly (no graph capture)")
     ap.add_argument("--resume", action="store_true", help="continue from OUT/ckpt.pt")
+    ap.add_argument("--init-pyragas", type=float, nargs=2, default=None, metavar=("K", "TAU_PERIODS"),
+                    help="start from Pyragas u = K[X(t - tau) - X(t)], tau = TAU_PERIODS * T0: "
+                         "the delay nearest tau is moved onto it, the MLP output is shrunk")
+    ap.add_argument("--init-ckpt", default=None, help="start from this ctrl.pt (weights only)")
     ap.add_argument("--max-minutes", type=float, default=None,
                     help="stop training after this wall time (then evaluate)")
     return ap.parse_args()
@@ -118,6 +122,16 @@ def main():
                          u_max=a.u_max, dtype=DT).to(dev)
     with torch.no_grad():  # small random linear part so gradients flow from step 0
         ctrl.lin.normal_(0, 0.05)
+    if a.init_pyragas:
+        k, tp = a.init_pyragas
+        taus0 = tau_init.copy()
+        j = int(np.argmin(abs(taus0 - tp * period)))
+        taus0[j] = tp * period
+        lin0 = np.zeros(a.m)
+        lin0[j] = k
+        ctrl.init_linear(-k, lin0, taus0)
+    if a.init_ckpt:
+        ctrl.load_state_dict(torch.load(a.init_ckpt, map_location=dev, weights_only=False))
     opt = torch.optim.Adam([
         {"params": [p for n, p in ctrl.named_parameters() if n != "theta"], "lr": a.lr},
         {"params": [ctrl.theta], "lr": a.lr_tau},
