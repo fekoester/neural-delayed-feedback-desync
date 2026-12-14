@@ -160,11 +160,11 @@ def linearize_controller(ctrl, dtype=None):
     taus = ctrl.delays().detach()
     m = taus.shape[-1]
     dtype = dtype or taus.dtype
-    x = torch.zeros(1, m + 1, dtype=dtype, requires_grad=True)
+    x = torch.zeros(1, m + 1, dtype=dtype, device=taus.device, requires_grad=True)
     u = ctrl(x[:, 0], x[:, 1:], 0.0)
     (g,) = torch.autograd.grad(u.sum(), x)
-    g = g[0].double().numpy()
-    return g[0], g[1:], taus.double().numpy()
+    g = g[0].double().cpu().numpy()
+    return g[0], g[1:], taus.double().cpu().numpy()
 
 
 # ------------------------------------------------- PHT on the OA manifold
