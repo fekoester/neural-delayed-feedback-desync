@@ -246,21 +246,31 @@ def fig_training(run, out, tag):
     ax.set_xlabel("iteration"); ax.set_ylabel("max Re λ")
     ax.set_title("(d) OA spectral abscissa of the linearized controller", loc="left")
 
-    tp = run / "eval_traces.pt"
-    if tp.exists():
-        e = load(tp)
+    tp, tj = run / "eval_traces.pt", run / "eval_traces.json"
+    if tp.exists() or tj.exists():
+        e = load(tp) if tp.exists() else {k: np.asarray(v) for k, v in json.loads(tj.read_text()).items()}
         tt, R, u = np_(e["t"]), np_(e["R"]), np_(e["u"])
+        tu = np_(e["t_u"]) if "t_u" in e else tt
         ax = axs[1, 1]
         for b in range(min(8, R.shape[0])):
             ax.semilogy(tt, np.maximum(R[b], 1e-18), color=C[b % 8], lw=0.9, alpha=0.9)
         ax.set_xlabel("t (control on at t = 0)"); ax.set_ylabel("R(t)")
-        ax.set_title("(e) evaluation from 8 synchronized states", loc="left")
+        lam = -float(log[-1].get("oa_abscissa", np.nan))
+        t0 = 60.0
+        if np.isfinite(lam):
+            i0 = np.searchsorted(tt, t0)
+            ax.plot(tt, R[0, i0] * np.exp(-lam * (tt - tt[i0])), color=INK, ls="--", lw=1,
+                    label=f"OA linear rate e^(-{lam:.3f} t)")
+            ax.legend(fontsize=7.5, loc="upper right")
+        ax.set_ylim(1e-18, 1.5)
+        ax.set_title("(e) evaluation from synchronized states (R₀ = 0.707)", loc="left")
         ax = axs[1, 2]
         for b in range(min(4, u.shape[0])):
-            ax.plot(tt, u[b], color=C[b % 8], lw=0.8)
-        ax.set_xlim(tt[0], tt[0] + min(100, tt[-1] - tt[0]))
+            ax.plot(tu, u[b], color=C[b % 8], lw=1.0, marker="o", ms=2)
+        ax.set_xlim(tu[0], tu[0] + min(60, tu[-1] - tu[0]))
+        ax.axhline(0, color=INK2, lw=0.8)
         ax.set_xlabel("t"); ax.set_ylabel("u(t)")
-        ax.set_title("(f) control signal, first 100 time units", loc="left")
+        ax.set_title("(f) control signal: a decaying kick, then u → 0", loc="left")
     else:
         axs[1, 1].axis("off"); axs[1, 2].axis("off")
         axs[1, 1].text(0.5, 0.5, "evaluation pending", ha="center", color=INK2)
