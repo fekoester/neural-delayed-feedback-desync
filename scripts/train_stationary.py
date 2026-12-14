@@ -1,0 +1,100 @@
+"""Train the neural delayed-feedback controller on the STATIONARY finite-N
+objective J = N<R^2> + lam N<u^2>, with full BPTT, on the OA + finite-N-noise
+surrogate (desync.systems.OANoise), whose stationary statistics equal those of
+the N-oscillator network (docs/steady_state.md). The LQG bound
+(scripts/lqg_bound.py) is the target.
+
+Each iteration: B trajectories from incoherent z ~ CN(0, 1/N), zero history,
+horizon T, loss averaged over [t_skip, T). The H2 cost of the controller's
+linearization and the LQG bound are logged alongside.
+
+    python scripts/train_stationary.py --beta 0.5 --lam 0.1 --out runs/stat_beta0.5
+"""
+import argparse
+import json
+import math
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from desync import controllers as C  # noqa: E402
+from desync import simulate  # noqa: E402
+from desync import stability as st  # noqa: E402
+from desync.systems import OANoise  # noqa: E402
+import h2_opt as H  # noqa: E402
+import lqg_bound as LQ  # noqa: E402
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--beta", type=float, default=0.0, help="units of pi")
+ap.add_argument("--lam", type=float, default=0.1)
+ap.add_argument("--N", type=int, default=2000)
+ap.add_argument("--B", type=int, default=64)
+ap.add_argument("--T", type=float, default=200.0)
+ap.add_argument("--t-skip", type=float, default=50.0)
+ap.add_argument("--dt", type=float, default=0.02)
+ap.add_argument("--iters", type=int, default=300)
+ap.add_argument("--m", type=int, default=4)
+ap.add_argument("--hidden", type=int, nargs="+", default=[64, 64])
+ap.add_argument("--lr", type=float, default=3e-3)
+ap.add_argument("--lr-tau", type=float, default=1e-2)
+ap.add_argument("--clip", type=float, default=1.0)
+ap.add_argument("--seed", type=int, default=0)
+ap.add_argument("--threads", type=int, default=1)
+ap.add_argument("--log-every", type=int, default=5)
+ap.add_argument("--out", required=True)
+a = ap.parse_args()
+torch.set_num_threads(a.threads)
+torch.manual_seed(a.seed)
+out = Path(a.out)
+out.mkdir(parents=True, exist_ok=True)
+(out / "args.json").write_text(json.dumps(vars(a), indent=1))
+T0, beta = 2 * math.pi, a.beta * math.pi
+DT = torch.float64
+ctrl = C.NeuralDelay(m=a.m, hidden=tuple(a.hidden), tau_init=np.linspace(0.25, 1.0, a.m) * T0,
+                     tau_min=2 * a.dt, tau_max=2 * T0, u_max=2.0, dtype=DT)
+with torch.no_grad():
+    ctrl.lin.normal_(0, 0.05)
+opt = torch.optim.Adam([
+    {"params": [p for n, p in ctrl.named_parameters() if n != "theta"], "lr": a.lr},
+    {"params": [ctrl.theta], "lr": a.lr_tau},
+])
+gen = torch.Generator().manual_seed(a.seed + 1)
+lqg = LQ.lqg(a.lam, beta)
+print(f"LQG bound J = {lqg['J_lqg']:.4f}  (full state {lqg['J_full']:.4f})", flush=True)
+log, t0 = [], time.time()
+for it in range(a.iters + 1):
+    sysm = OANoise(a.B, H.W0, H.DELTA, 0.2, a.N, beta=beta, dtype=DT)
+    z0 = torch.complex(torch.randn(a.B, generator=gen, dtype=DT), torch.randn(a.B, generator=gen, dtype=DT))
+    z0 = z0 * math.sqrt(0.5 / a.N)
+    sim = simulate.Simulator(sysm, ctrl, dt=a.dt, differentiable=True, generator=gen,
+                             max_delay=2 * T0 + 5 * a.dt)
+    sim.load_history(torch.zeros(a.B, sim.hist.L, dtype=DT), torch.zeros(a.B, sim.hist_c.L, dtype=torch.complex128)
+                     if sim.hist_c is not None else None)
+    opt.zero_grad(set_to_none=True)
+    _, ro = sim.run(z0, a.T, t_skip=a.t_skip, record=False)
+    NR2, Nu2 = a.N * ro.terms["R2"].mean(), a.N * ro.terms["u2"].mean()
+    L = NR2 + a.lam * Nu2
+    L.backward()
+    gn = torch.nn.utils.clip_grad_norm_(ctrl.parameters(), a.clip)
+    opt.step()
+    if it % a.log_every == 0 or it == a.iters:
+        a0, av, tv = st.linearize_controller(ctrl)
+        a0, av, tv = float(a0), np.asarray(av, float).tolist(), np.asarray(tv, float).tolist()
+        hr, hu = H.h2_cost(a0, av, tv, beta)
+        ab = H.abscissa(a0, av, tv, beta)
+        rec = dict(it=it, L=L.item(), NR2=NR2.item(), Nu2=Nu2.item(), grad_norm=float(gn), a0=a0, a=av, taus=tv,
+                   h2_NR2=hr, h2_Nu2=hu, h2_J=hr + a.lam * hu, oa_abscissa=ab, J_lqg=lqg["J_lqg"],
+                   t=time.time() - t0)
+        log.append(rec)
+        print(f"it {it:4d} batch J {L.item():.4f} | H2 J {rec['h2_J']:.4f} (LQG {lqg['J_lqg']:.4f}, "
+              f"gap {100 * (rec['h2_J'] / lqg['J_lqg'] - 1):+.1f}%) abscissa {ab:+.3f} "
+              f"a0 {a0:+.2f} a {np.round(av, 2).tolist()} tau/T0 {np.round(np.array(tv) / T0, 3).tolist()} "
+              f"|g| {float(gn):.1e} [{rec['t']:.0f}s]", flush=True)
+        (out / "log.json").write_text(json.dumps(log))
+        torch.save(ctrl.state_dict(), out / "ctrl.pt")
+print("done", flush=True)

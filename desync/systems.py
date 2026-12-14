@@ -159,6 +159,22 @@ class OttAntonsen(System):
         return z.real
 
 
+class OANoise(OttAntonsen):
+    """OA mean field + additive finite-N noise (linear-noise surrogate of the
+    N-oscillator Kuramoto network with Lorentzian frequencies):
+        dz = [OA drift] dt + d eta,   <eta eta*> = (2 Delta / N) dt.
+    For random frequencies its stationary second-order statistics equal the
+    network's (docs/steady_state.md, scripts/noise_check.py)."""
+    name = "oa_noise"
+
+    def __init__(self, B, w0, Delta, K, N, beta=0.0, dtype=torch.float64, device="cpu"):
+        super().__init__(B, w0, Delta, K, 0.0, beta, dtype=dtype, device=device)
+        self.Nosc = N
+
+    def noise_scale(self, dt):
+        return torch.sqrt(self.Delta * dt / self.Nosc)  # per real component
+
+
 # --------------------------------------------------------------------------
 class StuartLandau(System):
     r"""dA_j/dt = (mu + i w_j - (1 + i alpha)|A_j|^2) A_j + K (Z - A_j) + H_u

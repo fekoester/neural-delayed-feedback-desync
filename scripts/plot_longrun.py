@@ -65,7 +65,7 @@ for i, r in enumerate(pick):
     ax.axhline(th, color=C[i % 8], ls=":", lw=0.9)
 ax.set_xlabel("time after control onset (from synchrony)")
 ax.set_ylabel("N⟨R²⟩ in window")
-ax.set_title("(a) finite-N fluctuations build up for ~10³ time units\n(dotted: H2 linear-noise theory)", loc="left")
+ax.set_title("(a) memory of synchrony: fluctuations still drifting at t = 2500\n(dotted: stationary H2 theory)", loc="left")
 ax.legend(fontsize=7)
 
 # (b) theory vs simulation (last window)
@@ -79,7 +79,7 @@ lim = [0.08, 1.2]
 ax.plot(lim, lim, color=INK2, lw=0.8)
 ax.set_xscale("log"); ax.set_yscale("log"); ax.set_xlim(lim); ax.set_ylim(lim)
 ax.set_xlabel("H2 theory  N⟨R²⟩"); ax.set_ylabel("simulation  N⟨R²⟩,  t∈[1500, 2500)")
-ax.set_title("(b) stationary linear-noise theory vs long simulation (β = 0)", loc="left")
+ax.set_title("(b) started from synchrony (quantile grid): off the theory both ways", loc="left")
 for k, (col, mk, lab) in FAM.items():
     ax.plot([], [], color=col, marker=mk, lw=0, label=lab)
 ax.legend(fontsize=7, loc="upper left")
@@ -104,38 +104,30 @@ for k, (col, mk, lab) in FAM.items():
     ax.plot([], [], color=col, marker=mk, lw=0, label=lab)
 ax.set_xscale("log"); ax.set_yscale("log")
 ax.set_xlabel("N⟨u²⟩"); ax.set_ylabel("N⟨R²⟩")
-ax.set_title("(c) quasi-stationary cost plane, β = 0 (t∈[1500, 2500))", loc="left")
+ax.set_title("(c) cost plane from synchrony, t∈[1500, 2500): points below the\nstationary curve have not equilibrated", loc="left")
 ax.legend(fontsize=7, loc="upper right")
 
-# (d) best achievable N<R^2> + lam N<u^2> vs actuation phase (theory), lam = 0.1
+# (d) same scatter for the clean protocol (incoherent start, i.i.d. frequencies)
 ax = axs[1, 1]
-if Path(a.lqg).exists():
-    Lq = [r for r in json.loads(Path(a.lqg).read_text())["rows"] if abs(r["lam"] - 0.1) < 1e-9]
-    bb = [r["beta"] / math.pi for r in Lq]
-    ax.plot(bb, [r["J_lqg"] for r in Lq], color=INK, lw=1.6, label="LQG optimum (any causal controller seeing X)")
-    ax.plot(bb, [r["J_full"] for r in Lq], color=INK2, lw=1, ls="--", label="full-state bound (z observed)")
+rf = Path("runs/ss_rf_beta0.json")
+if rf.exists():
+    D = json.loads(rf.read_text())
+    for r in D["results"]:
+        th = theory(r)[0]
+        kind = "neural" if r["controller"] == "neural" else r["kind"].replace("_fixed", "")
+        col, mk, _ = FAM.get(kind, (INK2, "x", kind))
+        ax.errorbar(th, r["NR2"], yerr=2 * r["NR2_se"], color=col, marker=mk, ms=6 if mk != "*" else 11, lw=0,
+                    elinewidth=1)
+else:
+    ax.text(0.5, 0.5, "runs/ss_rf_beta0.json pending", transform=ax.transAxes, ha="center", color=INK2)
+ax.plot(lim, lim, color=INK2, lw=0.8)
+ax.set_xscale("log"); ax.set_yscale("log"); ax.set_xlim(lim); ax.set_ylim(lim)
+ax.set_xlabel("H2 theory  N⟨R²⟩"); ax.set_ylabel("simulation  N⟨R²⟩,  t∈[100, 600)")
+ax.set_title("(d) clean protocol: incoherent start, i.i.d. frequencies (β = 0)", loc="left")
 for k, (col, mk, lab) in FAM.items():
-    if k == "neural":
-        continue
-    pts = sorted([(r["beta"] / math.pi, r["J"]) for r in h2 if r["kind"] == k and abs(r["lam"] - 0.1) < 1e-9])
-    if pts:
-        ax.plot(*zip(*pts), color=col, marker=mk, label=lab)
-if LH:
-    for r in LH["results"]:
-        if r["controller"] == "neural":
-            lam = r.get("lam", 0.1)
-            ax.plot([0.5], [r["NR2"] + lam * r["Nu2"]], color=FAM["neural"][0], marker="*", ms=13,
-                    label="neural, trained at β=π/2 (sim)")
-for r in L0["results"]:
-    if r["controller"] == "neural" and Path(r["run"]).name == "kur_n2000":
-        ax.plot([0.0], [r["NR2"] + 0.1 * r["Nu2"]], color=FAM["neural"][0], marker="*", ms=13, alpha=0.6,
-                label="neural kur_n2000, β=0 (sim)")
-ax.set_yscale("log")
-ax.set_xlabel("actuation phase β / π   (H_u = u e^{iβ})")
-ax.set_ylabel("optimal J = N⟨R²⟩ + 0.1 N⟨u²⟩ (theory)")
-ax.set_title("(d) what delays buy: optimal cost per controller family vs β", loc="left")
-ax.legend(fontsize=7)
-fig.suptitle("Finite-N steady state (N = 2000 Kuramoto): long simulations and H2 theory",
+    ax.plot([], [], color=col, marker=mk, lw=0, label=lab)
+ax.legend(fontsize=7, loc="upper left")
+fig.suptitle("Why the protocol matters: sync-started quantile-grid runs vs the clean stationary protocol (N = 2000, β = 0)",
              fontsize=10.5, x=0.01, ha="left")
 fig.tight_layout()
 Path(a.out).mkdir(parents=True, exist_ok=True)
