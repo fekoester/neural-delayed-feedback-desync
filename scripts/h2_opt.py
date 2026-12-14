@@ -88,10 +88,11 @@ FAMILIES = {
 }
 
 
-def _polish(f, x0, unpack, maxiter=3000):
+def _polish(f, x0, unpack, maxiter=3000, powell_iter=None):
     r = minimize(f, x0, args=(unpack,), method="Nelder-Mead",
                  options=dict(xatol=1e-5, fatol=1e-8, maxiter=maxiter, adaptive=True))
-    return minimize(f, r.x, args=(unpack,), method="Powell", options=dict(maxiter=maxiter))
+    return minimize(f, r.x, args=(unpack,), method="Powell",
+                    options=dict(maxiter=powell_iter or maxiter, xtol=1e-4, ftol=1e-7))
 
 
 def opt_family(kind, lam, beta=0.0, n_best=4):
@@ -109,7 +110,7 @@ def opt_family(kind, lam, beta=0.0, n_best=4):
     return None if best is None else unpack(best.x)
 
 
-def opt_linear(lam, starts, m=4, seed=0, beta=0.0, n_random=2):
+def opt_linear(lam, starts, m=4, seed=0, beta=0.0, n_random=1):
     f = objective(lam, beta=beta)
     unpack = lambda x: (x[0], list(x[1:m + 1]), list(x[m + 1:]))
     rng = np.random.default_rng(seed)
@@ -124,7 +125,7 @@ def opt_linear(lam, starts, m=4, seed=0, beta=0.0, n_random=2):
     for x0 in inits:
         if f(x0, unpack) >= 1e3:
             continue
-        r = _polish(f, x0, unpack, maxiter=4000)
+        r = _polish(f, x0, unpack, maxiter=2500, powell_iter=20)
         if best is None or r.fun < best.fun:
             best = r
     return None if best is None else unpack(best.x)
