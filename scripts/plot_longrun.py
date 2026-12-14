@@ -105,7 +105,7 @@ for k, (col, mk, lab) in FAM.items():
 ax.set_xscale("log"); ax.set_yscale("log")
 ax.set_xlabel("N⟨u²⟩"); ax.set_ylabel("N⟨R²⟩")
 ax.set_title("(c) cost plane from synchrony, t∈[1500, 2500): points below the\nstationary curve have not equilibrated", loc="left")
-ax.legend(fontsize=7, loc="upper right")
+ax.legend(fontsize=7, loc="upper left")
 
 # (d) same scatter for the clean protocol (incoherent start, i.i.d. frequencies)
 ax = axs[1, 1]

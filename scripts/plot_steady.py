@@ -35,6 +35,10 @@ stat = {}
 for f in sorted(glob.glob("runs/stat_beta*/log.json")):
     b = float(Path(f).parent.name.replace("stat_beta", ""))
     stat[b] = json.loads(Path(f).read_text())
+trans = {}
+for f in sorted(glob.glob("runs/trans_beta*/log.json")):
+    b = float(Path(f).parent.name.replace("trans_beta", ""))
+    trans[b] = json.loads(Path(f).read_text())
 old = json.loads(Path(a.old).read_text()) if a.old and Path(a.old).exists() else {}
 
 fig, axs = plt.subplots(2, 2, figsize=(13.5, 10))
@@ -57,10 +61,10 @@ if stat:
 for j, (name, v) in enumerate(old.items()):
     if abs(v["lam"] - LAM) < 1e-9:
         hr, hu = H.h2_cost(v["a0"], v["a"], v["taus"])
-        ax.plot([0], [hr + LAM * hu], marker="*", ms=14, lw=0, mfc="none", mec=C[6])
-        ax.annotate(f"{name} (earlier training)", (0, hr + LAM * hu), xytext=(14, 10 - 8 * j),
-                    textcoords="offset points", fontsize=7, color=INK2, va="center",
-                    arrowprops=dict(arrowstyle="-", color=INK2, lw=0.5))
+        ax.plot([0], [hr + LAM * hu], marker="*", ms=14, lw=0, mfc="none", mec=C[6],
+                label="neural, earlier training (non-stationary windows)" if j == 0 else None)
+        ax.annotate(name, (0, hr + LAM * hu), xytext=(10, 0), textcoords="offset points", fontsize=7,
+                    color=INK2, va="center", bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.85))
 ax.set_ylim(0, 0.6)
 ax.set_xlim(-0.02, 1.0)
 ax.set_xlabel("actuation phase β / π")
@@ -76,6 +80,17 @@ for i, b in enumerate(sorted(stat)):
             label=f"β = {b:g}π")
     ax.annotate(f"{100 * (L[-1]['h2_J'] / L[-1]['J_lqg'] - 1):.1f}%", (L[-1]["it"], 100 * (L[-1]["h2_J"] / L[-1]["J_lqg"] - 1)),
                 xytext=(4, 0), textcoords="offset points", fontsize=7.5, color=INK, va="center")
+for i, b in enumerate(sorted(stat)):
+    if b in trans:
+        L = trans[b]
+        ax.plot([r["it"] for r in L], [100 * (r["h2_J"] / r["J_lqg"] - 1) for r in L], color=C[i], lw=1.0,
+                ls="--", alpha=0.8)
+        ax.annotate(f"{100 * (L[-1]['h2_J'] / L[-1]['J_lqg'] - 1):.0f}%",
+                    (L[-1]["it"], 100 * (L[-1]["h2_J"] / L[-1]["J_lqg"] - 1)),
+                    xytext=(4, 0), textcoords="offset points", fontsize=7, color=INK2, va="center")
+if trans:
+    ax.plot([], [], color=INK2, lw=1.6, label="trained on stationary objective")
+    ax.plot([], [], color=INK2, lw=1.0, ls="--", label="trained on transient from sync (T = 200)")
 for name, v in old.items():
     if abs(v["lam"] - LAM) < 1e-9:
         hr, hu = H.h2_cost(v["a0"], v["a"], v["taus"])
