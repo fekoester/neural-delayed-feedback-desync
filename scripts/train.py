@@ -238,6 +238,7 @@ def train_graphed(a, ctrl, opt, bank, n_bank, dev, DT, tau_max, it0, t_start, re
               flush=True)
     else:
         fn = seg
+    plist = list(ctrl.parameters())
     it = it0
     for it in range(it0, a.iters + 1):
         if a.max_minutes and time.time() - t_start > 60 * a.max_minutes:
@@ -252,12 +253,22 @@ def train_graphed(a, ctrl, opt, bank, n_bank, dev, DT, tau_max, it0, t_start, re
                 nsc_t = nsc.contiguous()
         seg.load(x, H)
         opt.zero_grad(set_to_none=True)
+        gacc = [torch.zeros_like(p) for p in plist]
         Lsum, R2s, u2s = 0.0, 0.0, 0.0
         for s in range(W.shape[0]):
             R2, u2, _ = fn(W[s], nsc_t, *params)
             L = (R2 + a.lam * u2).mean()
             L.backward()
+            # p.grad can alias the graph's static grad buffer (autograd adopts it
+            # instead of copying), which the next backward replay overwrites:
+            # accumulate into our own tensors instead of across backward calls.
+            for g_acc, p in zip(gacc, plist):
+                if p.grad is not None:
+                    g_acc.add_(p.grad)
+                p.grad = None
             Lsum += L.item(); R2s += float(R2.detach().mean()); u2s += float(u2.detach().mean())
+        for g_acc, p in zip(gacc, plist):
+            p.grad = g_acc
         gn = torch.nn.utils.clip_grad_norm_(ctrl.parameters(), a.clip)
         opt.step()
         if it % a.log_every == 0 or it == a.iters:
