@@ -1,0 +1,23 @@
+{
+ "beta": 0.5,
+ "lam": 0.1,
+ "N": 2000,
+ "B": 64,
+ "T": 200.0,
+ "t_skip": 0.0,
+ "dt": 0.02,
+ "iters": 400,
+ "m": 4,
+ "hidden": [
+  64,
+  64
+ ],
+ "lr": 0.01,
+ "lr_tau": 0.01,
+ "clip": 1.0,
+ "seed": 1,
+ "threads": 1,
+ "log_every": 5,
+ "init": "sync",
+ "out": "runs/trans_s1_beta0.5"
+}

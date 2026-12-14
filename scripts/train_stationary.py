@@ -49,6 +49,7 @@ ap.add_argument("--log-every", type=int, default=5)
 ap.add_argument("--init", choices=["incoherent", "sync"], default="incoherent",
                 help="sync: start on the OA synchronized state (R* = 0.707, random phase, uncontrolled "
                      "history), so the loss includes the desynchronization transient")
+ap.add_argument("--init-h2", default=None, help="h2_beta.json: start from the H2-optimal 4-delay linear controller at (beta, lam)")
 ap.add_argument("--out", required=True)
 a = ap.parse_args()
 torch.set_num_threads(a.threads)
@@ -64,6 +65,11 @@ with torch.no_grad():
     ctrl.lin.normal_(0, 0.05)
     if not any(h > 0 for h in a.hidden):  # linear-only: same N(0, 0.05) start as the skip connection
         ctrl.mlp[-1].weight.zero_()
+if a.init_h2:
+    L = [r for r in json.loads(Path(a.init_h2).read_text()) if r["kind"] == "linear4"
+         and abs(r["beta"] - a.beta * math.pi) < 1e-6 and abs(r["lam"] - a.lam) < 1e-9][0]
+    ctrl.init_linear(L["a0"], L["a"], L["taus"], mlp_scale=0.0 if not any(h > 0 for h in a.hidden) else 1e-2)
+    print(f"init from H2-optimal linear4: a0 {L['a0']:.3f} a {L['a']} taus {L['taus']}", flush=True)
 opt = torch.optim.Adam([
     {"params": [p for n, p in ctrl.named_parameters() if n != "theta"], "lr": a.lr},
     {"params": [ctrl.theta], "lr": a.lr_tau},
