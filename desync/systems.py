@@ -162,12 +162,14 @@ class OttAntonsen(System):
 # --------------------------------------------------------------------------
 class StuartLandau(System):
     r"""dA_j/dt = (mu + i w_j - (1 + i alpha)|A_j|^2) A_j + K (Z - A_j) + H_u
+       (diffusive=False: K Z instead of K (Z - A_j), as in PHT 2005 Eq. 1)
                   + sqrt(2D)(xi + i eta),         Z = <A>.
     A real u adds to dx_j/dt (x = Re A). For |A| = 1 the phase reduction is
     the Kuramoto model above with identical forcing convention."""
     name = "stuart_landau"
 
-    def __init__(self, omega, K, mu=1.0, alpha=0.0, D=0.0, beta=0.0):
+    def __init__(self, omega, K, mu=1.0, alpha=0.0, D=0.0, beta=0.0, diffusive=True):
+        self.diffusive = diffusive  # False: coupling K*Z (PHT 2005 Eq. 1)
         self.omega = omega
         B, self.N = omega.shape
         self.B, self.dtype, self.device = B, omega.dtype, omega.device
@@ -183,7 +185,7 @@ class StuartLandau(System):
         Z = A.mean(-1, keepdim=True)
         a2 = (A * A.conj()).real
         lin = torch.complex(self.mu - a2, self.omega - self.alpha * a2)
-        dA = lin * A + self.K * (Z - A)
+        dA = lin * A + self.K * ((Z - A) if self.diffusive else Z)
         Hu = _forcing(u, self.beta)
         if Hu is not None:
             dA = dA + Hu.unsqueeze(-1)

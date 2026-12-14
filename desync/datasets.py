@@ -32,7 +32,8 @@ from . import presets, simulate
 from . import stability as st
 
 PER_OSC = {"kuramoto": "omega", "stuart_landau": "omega", "bvdp": "I",
-           "hindmarsh_rose": "I"}
+           "hindmarsh_rose": "I", "pht2005_sl": "omega", "pht2005_phase": "omega",
+           "rp2004_hr": "I"}
 
 
 def _save(obj, meta, path):

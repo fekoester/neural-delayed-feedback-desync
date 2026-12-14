@@ -165,3 +165,33 @@ def linearize_controller(ctrl, dtype=None):
     (g,) = torch.autograd.grad(u.sum(), x)
     g = g[0].double().numpy()
     return g[0], g[1:], taus.double().numpy()
+
+
+# ------------------------------------------------- PHT on the OA manifold
+def oa_pht_rotating(K, Delta, w0, k, tau, guesses=None):
+    r"""Exact OA rotating states z = R e^{i Omega t} under global PHT feedback
+    S = k z^2 conj(z(t - tau)) (entering as H_u = S):
+        (1 - R^2) (K + k R^2 cos(Omega tau)) = 2 Delta
+        Omega = w0 + (k/2) R^2 (1 + R^2) sin(Omega tau).
+    For large |k|:  R^2 ~ (K - 2 Delta) / (-k cos(Omega tau)),  i.e. R ~ |k|^{-1/2},
+    smallest at Omega tau = pi (mod 2 pi) for k > 0 (tau = T/2) and Omega tau = 0
+    for k < 0 (tau = T). PHT 2005 obtained the analogous result
+    R^2 = C / (C - K cos(Omega tau)) from a phenomenological mean-field model
+    (their Eq. 5-6); this is the exact Lorentzian/OA counterpart.
+    Returns a list of distinct solutions (R, Omega) with 0 < R < 1."""
+    from scipy.optimize import fsolve
+
+    def f(v):
+        R2, Om = v
+        return [(1 - R2) * (K + k * R2 * np.cos(Om * tau)) - 2 * Delta,
+                Om - w0 - 0.5 * k * R2 * (1 + R2) * np.sin(Om * tau)]
+
+    guesses = guesses or [(r, w) for r in (0.02, 0.1, 0.3, 0.6)
+                          for w in np.linspace(0.5 * w0, 1.5 * w0, 7)]
+    sols = []
+    for g in guesses:
+        x, _, ier, _ = fsolve(f, g, full_output=True)
+        if ier == 1 and 0 < x[0] < 1 and max(abs(np.asarray(f(x)))) < 1e-10:
+            if not any(abs(x[0] - a ** 2) < 1e-7 and abs(x[1] - b) < 1e-7 for a, b in sols):
+                sols.append((float(np.sqrt(x[0])), float(x[1])))
+    return sorted(sols)

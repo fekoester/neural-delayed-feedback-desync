@@ -438,3 +438,49 @@ oa_phase_model:
   reduced_noise_2cum: "Tyulkina Eq.(eq2c) with h = H/2"                             # error O(D^2)
   kuramoto_threshold: "K_c,crit = 2*(Delta + D)"
 ```
+
+---
+
+## Addendum (2026-12-14): verified from full text (user-supplied PDFs)
+
+### Popovych, Hauptmann & Tass, PRL 94, 164102 (2005)
+
+- **Model, Eq. (1):** Ż_j = (a_j + iω_j − |Z_j|²) Z_j + C Z̄(t). Here Z̄ = N⁻¹ Σ Z_j is the mean field and the coupling is *not* diffusive. a_j = 1, C = 1. ω_j is Gaussian with mean ω̄ = 2π/5 = 1.2566 (T = 5) and σ = 0.1. N = 100, with N = 900 for comparison. Coupling is switched on at t = 250 and stimulation at t = 400.
+- **Individual stimulation, Eq. (2):** S_j = K Z̄(t) Z_j(t) Z_j*(t − τ). Example: K = 3, τ = 7.5.
+- **Global stimulation, Eq. (3):** S(t) = K Z̄²(t) Z̄*(t − τ), added to the right-hand side of every oscillator. Example: K = 150, τ = 5 = T. The mean field is reduced about 14-fold and |S| stays of the order of the mean field.
+- **Phase form, Eq. (4):** ψ̇_j = ω_j + C R sin(Θ − ψ_j) + K R²(t) R(t−τ) sin(2Θ(t) − Θ(t−τ) − ψ_j). This is exactly Im[(C Z + S) e^{−iψ_j}], which is our `H_u = S` convention in `systems.py`.
+- **Mean-field model, Eq. (5):** Ẇ = (C/2)(1 − |W|²) W + iω̄W + (K/2) W² W*(t − τ). This is phenomenological, not an exact reduction.
+  - The paper states that **W = 0 is unstable for C > 0 (eigenvalue C/2)**. The cubic term only suppresses the amplitude.
+  - Eq. (6): Ω = ω̄ + K C sin(Ωτ)/(2C − 2K cos(Ωτ)) and R² = C/(C − K cos(Ωτ)).
+  - Eq. (7): R ~ |K|^{-1/2} and |S| ~ |K|^{-1/2}.
+  - The optimum is Ω = ω̄ with R² = C/(C + |K|), at τ = T/2, 3T/2, … for K > 0 and τ = T, 2T, … for K < 0.
+  - At τ = T a pitchfork occurs at K_pf = 2C/(Cτ + 2), creating multistable frequencies Ω₁,₂.
+- **Order parameter:** ⟨R⟩ = ⟨|N⁻¹ Σ Z_j/|Z_j||⟩, i.e. phase-based. This matches our `StuartLandau.order_parameter`.
+- **Presets:** `pht2005_sl` and `pht2005_phase`.
+
+### Rosenblum & Pikovsky, PRL 92, 114102 (2004)
+
+- **HR ensemble, Eq. (1):**
+  - ẋ_i = y_i − x_i³ + 3x_i² − z_i + 3 + εX + ε_f X(t − τ)
+  - ẏ_i = 1 − 5x_i² − y_i
+  - ż_i = 0.006[4(x_i + 1.56) − z_i]
+  - Parameters: N = 2000 *identical* neurons in chaotic bursting, ε = ε_f = 0.08, τ = 147 ≈ T/2.
+  - Feedback is **direct**: ε_f X(t − τ), with no difference term.
+  - Preset: `rp2004_hr`.
+- **Rössler ensemble, Eq. (2):** ẋ = −ω_i y − z + εX, ẏ = ω_i x + a y + ε_f X(t − τ), ż = 0.4 + z(x − 8.5).
+  - The feedback enters the **y** equation.
+  - a = 0.15, ω_i ~ N(1, 0.02²), N = 2000, ε_cr ≈ 0.05, T ≈ 6.
+  - Fig. 2: ε = 0.03 (enhancement) and ε = 0.1 (suppression).
+- **Measures:** enhancement E = (Var X_f / Var X)^{1/2} and suppression S = (Var X / Var X_f)^{1/2}. The maximal suppression scales as S ~ √N (Fig. 3b).
+- **Differential versus direct feedback (Eq. 3, Rulkov maps):** the differential form is ε_f X(t−τ) − ε_f′ X(t) with ε_f′ = ε_f, i.e. Pyragas. It is non-invasive as N → ∞, whereas the direct form generally is not, because ⟨X⟩ ≠ 0.
+- **Theory, Eq. (4–5):** phase model with coupling h and feedback f(φ_j(t−τ) − φ_i), noise D.
+  - With Lorentzian g(ω), each Fourier mode decouples:
+    λ_k + k²D + γ + ik ω̃ + ik(εH_k* + ε_f F_k* e^{−λ_k τ}) = 0, where ω̃ = ω₀ + εH₀ + ε_f F₀.
+  - The k = 1 mode is our OA characteristic equation, with Δ → γ + D.
+  - Fig. 4 uses h = sin, f = cos, ε/ω₀ = 0.1.
+  - The synchronous state is also analysed, through homogeneous and "evaporation" instabilities (Eqs. 6–8). This gives the "strong control" regions, where incoherence is stable *and* sync is unstable.
+
+### Still missing
+
+- Rosenblum–Pikovsky PRE 70, 041904 (2004): the BvdP/FitzHugh–Nagumo ensemble parameters used there.
+- Popovych–Hauptmann–Tass, Biol. Cybern. 95, 69 (2006).

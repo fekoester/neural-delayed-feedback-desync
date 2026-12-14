@@ -252,6 +252,13 @@ The session's network blocked direct fetches of APS, Springer, PMC, OSTI, Schola
 
 ---
 
+### Update after reading PHT PRL 2005 in full (2026-12-14)
+
+- PHT 2005 itself states, from its phenomenological mean-field model (Eq. 5), that W = 0 stays unstable (eigenvalue C/2) under the cubic feedback. It derives R² = C/(C − K cos Ωτ), R ~ |K|^{-1/2}, and the optimal delays. **Claim (c) is therefore fully anticipated, including the prefactor.**
+- What we can add is only the **exact** OA counterpart for Lorentzian g(ω) (`stability.oa_pht_rotating`):
+  (1 − R²)(K + k R² cos Ωτ) = 2Δ and Ω = ω₀ + (k/2) R² (1 + R²) sin Ωτ, so R² ≈ (K − 2Δ)/(−k cos Ωτ) for large k.
+- This matches our N = 1000 Kuramoto sweep to three digits for k = 0.4–4: for example R_sim = 0.159 against R_OA = 0.159 at k = 4. It is useful as a validated reference, not as a headline result.
+
 ## 3. Angles that would make the project clearly novel
 
 1. **"Linear part stabilizes, nonlinear part shapes": an OA-exact theory of arbitrary learned delayed feedback, validated on the learned law.**

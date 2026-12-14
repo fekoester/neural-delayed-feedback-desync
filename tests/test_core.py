@@ -151,3 +151,20 @@ def test_other_populations_run(name):
     x, X, R = sim.warmup(x, 200.0, record_every=10)
     assert torch.isfinite(X).all() and torch.isfinite(R).all()
     assert X[:, X.shape[1] // 2:].std() > 1e-3  # collective oscillation present
+
+
+def test_pht_residual_matches_exact_oa_rotating_solution():
+    K, Delta, w0, k, tau = 0.2, 0.05, 1.0, 2.0, math.pi
+    sols = st.oa_pht_rotating(K, Delta, w0, k, tau)
+    sysm, info = presets.make_system("ott_antonsen", B=1, K=K, Delta=Delta, w0=w0)
+    sim = simulate.Simulator(sysm, C.PHT(k, tau, mode="analytic"), dt=0.01)
+    z = sim.warmup(sysm.init_state(generator=torch.Generator().manual_seed(0)), 10.0)
+    z, out = sim.run(z, 400.0, record_every=100)
+    R_sim = out.R[0, -50:].mean().item()
+    assert min(abs(R_sim - R) for R, _ in sols) < 2e-3, (R_sim, sols)
+
+
+@pytest.mark.parametrize("name", ["pht2005_sl", "pht2005_phase", "rp2004_hr"])
+def test_literature_presets_build(name):
+    sysm, info = presets.make_system(name, B=1, N=50)
+    assert sysm.N == 50 and info["dt"] > 0
