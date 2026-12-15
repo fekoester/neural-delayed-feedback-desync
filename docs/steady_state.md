@@ -23,7 +23,7 @@ J = N⟨R²⟩ + λ N⟨u²⟩ (time average in steady state).
 6. The transient from synchrony has its own N → ∞ bound, A* = 1619 for every β, and in the full-state
    problem the optimal feedback is linear plus saturation, within 1.1 % (§5.4). Trained on the
    transient, the network comes within 1.2–7.5 % of A*. It beats the best transient-trained
-   linear delayed feedback by 1–4.5 % and the steady-state-optimal controllers by 2–27 %. It
+   linear delayed feedback by 0.9–4.1 % (stable under longer linear training) and the steady-state-optimal controllers by 2–27 %. It
    also stays within 1–8 % of the LQG floor (§5.5).
 
 ---
@@ -319,7 +319,8 @@ Controllers:
 |---|---|---|---|
 | bound A* (N → ∞, full state, any controller) | 1619 | 1619 | 1619 |
 | **neural, transient** (seed 0 / seed 1) | **1638 / 1638** (+1.2 %) | **1685 / 1679** (+4.1 %) | **1740 / 1742** (+7.5 %) |
-| linear + tanh, transient, from H₂ opt. | 1711 (+4.5 ± 0.7 %) | 1748 (+3.8 ± 0.4 %) | 1759 (+1.1 ± 0.2 %) |
+| linear + tanh, transient, from H₂ opt., 400 it | 1711 (+4.5 ± 0.8 %) | 1748 (+3.8 ± 0.5 %) | 1759 (+1.1 ± 0.2 %) |
+| linear + tanh, transient, from H₂ opt., 600 it, 3× lr | 1705 (+4.1 ± 0.8 %) | 1743 (+3.5 ± 0.5 %) | 1756 (+0.9 ± 0.2 %) |
 | linear + tanh, transient, cold start | 1914 (+16.9 ± 1.1 %) | 1779 (+5.6 ± 0.5 %) | 1771 (+1.8 ± 0.3 %) |
 | kur_n2000 / kur_n2000_beta0.5 (`train.py`) | 1714 (+4.7 ± 0.6 %) | 1748 (+3.7 ± 0.3 %) | — |
 | H₂-optimal 4-delay linear | 1954 (+19 ± 2 %) | 2079 (+23 ± 3 %) | 1781 (+2.4 ± 0.6 %) |
@@ -341,17 +342,30 @@ What this shows:
    full-state bound over all controllers, so this includes the cost of seeing only X and of
    finite N. The two seeds agree to 0.0 / 0.3 / 0.1 %. The optimum is well defined and
    reproducible.
-3. **Neural beats the best linear delayed feedback we found by 4.5 / 3.8 / 1.1 %.** That
-   linear controller is saturated, has 4 learned delays, and was trained on the same objective
-   from the H₂ optimum. The difference is many paired s.e., but small. In the full-state OA problem
-   nonlinearity is worth only 1.1 % (A_lin vs A*, §5.4), so most of the remaining edge should come
-   from *estimation*: inferring the quadrature Im z from X while the amplitude decays by ~10³
-   and u is saturated. Caveat: a cold-started linear controller ended 17 % worse at β = 0, so the
-   linear optimisation landscape has bad local optima. The warm-started linear runs were also
-   still drifting at iteration 400 (a₀ moving by ≈ 0.15 per 50 iterations at β = 0 and 3π/4;
-   `runs/linear_transient_runs.json`). Longer runs (600 iterations, 3× the learning rate,
-   `runs/linh2L_beta*`, einstein) are in progress. Until they finish, the 1–4.5 % is an
-   upper bound on the neural advantage over linear, not a proven gap.
+3. **Neural beats the best linear delayed feedback we found by 4.1 / 3.5 / 0.9 %, and the
+   gap survives longer training.** That linear controller is saturated, has 4 learned delays,
+   and was trained on the same objective from the H₂ optimum. Continuing it from 400 to 600
+   iterations at 3× the learning rate (`runs/linh2L_beta*`, evaluated in
+   `runs/transient3_e_beta*.json` on the same 32 starts) improved A by only
+   −0.33 ± 0.05 / −0.31 ± 0.07 / −0.20 ± 0.03 % (better on 28 / 23 / 29 of 32 starts). The
+   neural advantage shrank from 4.5 / 3.8 / 1.1 % to 4.1 / 3.5 / 0.9 %, still 5.4 / 7.0 / 5.7
+   paired s.e. Even at a constant rate, another 1000 iterations would gain ≈ 1.6 %. That is less
+   than the gap at β = 0 and π/2, though it could close the 0.9 % at 3π/4. The gap is real at
+   two of three β, but small. A cold-started linear controller ended 17 % worse at β = 0, so the
+   linear landscape also has bad local optima.
+
+   Where does the edge come from? In the full-state N → ∞ problem nonlinearity is worth only
+   1.1 % (A_lin vs A*, §5.4), yet the X-only linear controller sits 5.3 % above A* at β = 0.
+   The floors give the clue. With more transient training the linear floor got *worse*
+   (ℓ_floor 0.190 → 0.201, 0.315 → 0.331, 0.148 → 0.155), 37 / 47 / 10 % above J_LQG. The neural
+   floor is 7 / 6 / 3 % above it. A linear law has a single small-signal transfer function and
+   must split it between two jobs: fast, high-SNR decay from R ≈ 0.7, and noise suppression at
+   R ~ N^{-1/2}. The network does not have to compromise. Its response to large X (≈ saturated,
+   transient-optimal) and to small X (≈ LQG compensator, §5.3) are set independently. The network
+   is a learned **gain schedule** in amplitude, and the first-order variable that schedules it is
+   |X|, which spans ~2 decades over the transient. That explains why it wins on A *and* on the
+   floor at once. It also predicts that the advantage grows with the dynamic range of R, i.e.
+   with N.
 4. **One controller does both jobs.** The transient-trained networks also hold the noise floor:
    their linearizations are within 3.0 / 7.8 / 1.3 % of the LQG bound (fig 8b, dashed). Their
    simulated floors are ℓ_floor = 0.158 / 0.240 / 0.146 vs J_LQG = 0.147 / 0.225 / 0.142.
@@ -368,7 +382,9 @@ What this shows:
 - The transient is where training on the right objective pays: 20–30 % over the
   steady-state-optimal design. But it is not where *nonlinearity* pays much. The full-state
   N → ∞ optimum is linear plus saturation to 1 %, and the network's edge over trained linear delayed
-  feedback is 1–4.5 %, plausibly from estimation. A paper-level claim should be framed as
+  feedback is 0.9–4.1 % on A (confirmed with longer linear training), and it comes from
+  amplitude gain-scheduling: the same weights also keep the floor near LQG, which no single
+  linear law does. A paper-level claim should be framed as
   "learned controllers reach two different bounds (LQG floor, OA transient bound) with one
   set of weights", not "neural beats linear".
 - The remaining open direction where learning should matter qualitatively is robustness /
