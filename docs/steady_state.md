@@ -25,6 +25,11 @@ J = N⟨R²⟩ + λ N⟨u²⟩ (time average in steady state).
    transient, the network comes within 1.2–7.5 % of A*. It beats the best transient-trained
    linear delayed feedback by 0.9–4.1 % (stable under longer linear training) and the steady-state-optimal controllers by 2–27 %. It
    also stays within 1–8 % of the LQG floor (§5.5).
+7. Mechanism: the network's describing function rotates with amplitude from the LQG compensator
+   onto the full-state transient optimum (§5.6). A 21-parameter distillation, two 4-delay linear
+   laws switched once by an amplitude estimate, comes within 0.6–0.8 % of the network on the
+   transient and matches its floor (§5.7). The switch is a short "kick" at the start of the
+   transient, then a single linear law.
 
 ---
 
@@ -436,6 +441,52 @@ taps reach 2T₀ and the probe inflates them by e^{στ} ~ 10⁵.) The describin
 filter, not one complex gain. The natural candidate is u = sat(Σᵢ aᵢ(Â) X(t − τᵢ)): two 4-delay
 laws blended by a learnable logistic in ln Â. That is ~12 parameters, trained end to end.
 
+### 5.7 An interpretable controller: two linear laws switched by amplitude
+
+`controllers.BlendedLinear` (21 parameters, all learned):
+
+  u = 2 tanh([w L_big + (1 − w) L_small]/2),  L = a₀X + Σᵢ₌₁⁴ aᵢ X(t − τᵢ),
+  w = σ((ln Â − ln θ)/s),  Â² = X² + X_q²,  X_q = [X(t − d) − cos(ω₀d) X]/sin(ω₀d).
+
+It is trained like the others (`train_stationary.py --blend`, from synchrony, T = 200, 500 iterations,
+lr 3·10⁻²). L_big starts from the trained linear law (`linh2L`), L_small from the H₂ optimum.
+Evaluation uses the same 32 starts (`runs/blend_results.json`):
+
+| | β = 0 | β = π/2 | β = 3π/4 |
+|---|---|---|---|
+| A: neural / **blend** / linear | 1638 / **1651** / 1705 | 1685 / **1695** / 1743 | 1740 / **1751** / 1756 |
+| blend vs neural (paired) | +0.83 ± 0.16 % | +0.60 ± 0.15 % | +0.63 ± 0.11 % |
+| linear vs neural (paired) | +4.14 ± 0.76 % | +3.45 ± 0.49 % | +0.91 ± 0.16 % |
+| share of the linear–neural gap closed | 80 % | 83 % | 30 % |
+| ℓ_floor: neural / **blend** / linear | 0.158 / **0.157** / 0.201 | 0.240 / **0.233** / 0.331 | 0.146 / **0.143** / 0.155 |
+| learned θ, s, d | 0.56, 0.014, 0.12 | 0.67, 0.095, 1.34 | 0.036, 0.21, 0.47 |
+
+- **Two linear laws and a switch reproduce the network to < 1 % on the transient, and match or beat
+  it on the floor, at every β.** At β = 0 and π/2 the blend's describing function lies on top
+  of the network's (fig 10, purple). The small-amplitude law moved from the H₂ optimum onto
+  the network's own small-signal response (2.68∠167° vs 2.77∠167° at β = 0). The large-amplitude
+  law at a = 1 is 2.37∠143° and 2.46∠48°, against the network's 2.37∠144° and 2.46∠43° and the
+  full-state optimum's ∠144° and ∠54°.
+- **The learned schedule is a hard switch, very early.** At β = 0 the switch sits at Â = 0.56
+  with width s = 0.014 (a step). At π/2 it is Â = 0.67 with s = 0.1. The sync state has R = 0.71,
+  so L_big acts only while R falls from 0.71 to ≈ 0.6, i.e. t ≲ 1.0 (β = 0) and t ≲ 0.4 (π/2)
+  of a transient that lasts ≈ 3. **The optimal X-only strategy is "kick, then hold":** a short
+  burst at the phase of the full-state transient optimum, then one linear law for everything
+  below R ≈ 0.6. That second law serves both the rest of the decay and the noise floor.
+  The continuous phase rotation of the network's describing function (§5.6) is the smoothed
+  version of this switch.
+- **β = 3π/4 is different.** Here φ_LQG − φ_tr is only 12°, and the learned switch sits low
+  (Â = 0.036, R ≈ 5 N^{-1/2}). The high-gain L_big (|N| ≈ 8 at a ≈ 0.1) runs the whole decay,
+  and L_small only the floor. It closes just 30 % of a gap that was 0.9 % to begin with.
+- **The residual 0.6–0.8 % to the network** is the cost of two regimes instead of a continuum.
+  It is within ~5 paired s.e. A third regime or a smooth gain profile would test whether that is
+  all of it.
+
+So the neural network's advantage over linear delayed feedback is now accounted for to within
+0.6–0.8 % by an interpretable law: **a linear delayed-feedback controller with one amplitude
+switch.** Its large-amplitude branch is the full-state transient optimum of the OA problem, and
+its small-amplitude branch is (near) the LQG compensator.
+
 ## 6. Consequences for the project
 
 - In the steady-state regime the learning problem has a known answer. The neural
@@ -446,9 +497,11 @@ laws blended by a learnable logistic in ln Â. That is ~12 parameters, trained e
   N → ∞ optimum is linear plus saturation to 1 %, and the network's edge over trained linear delayed
   feedback is 0.9–4.1 % on A (confirmed with longer linear training). Its describing function
   rotates with amplitude from the full-state transient optimum to the LQG compensator (§5.6).
-  That continuous schedule inside the transient is what a single linear law cannot copy. A paper-level claim should be framed as
-  "learned controllers reach two different bounds (LQG floor, OA transient bound) with one
-  set of weights", not "neural beats linear".
+  Two linear delayed laws with one learned amplitude switch ("kick, then hold") recover 80 % of
+  that edge and come within 0.6–0.8 % of the network (§5.7). A paper-level claim should
+  therefore be "learned controllers reach two analytic bounds (LQG floor, OA transient bound)
+  with one set of weights, and their structure distils to a switched linear law whose branches
+  are the two optimal laws", not "neural beats linear".
 - The remaining open direction where learning should matter qualitatively is robustness /
   adaptation to unknown or drifting β (and Δ, ω₀). A controller trained at one β is linearly
   unstable at another (§5.2).

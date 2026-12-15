@@ -51,6 +51,13 @@ for j, b in enumerate(BETAS):
         z = np.array([complex(*p) for p in D["N"][key]])
         ax[0, j].plot(amps, abs(z), color=col, ls=ls, lw=2, marker=mk, ms=4, label=lab)
         ax[1, j].plot(amps, np.degrees(np.angle(z)), color=col, ls=ls, lw=2, marker=mk, ms=4)
+    bl = Path("runs/blend_results.json")
+    if bl.exists():  # the 21-parameter two-regime linear blend (controllers.BlendedLinear)
+        Bd = json.loads(bl.read_text())["runs"][b]["N_w0"]
+        z = np.array([complex(*p) for p in Bd["N"]])
+        ax[0, j].plot(Bd["amps"], abs(z), color=C[6], ls="--", lw=2, marker="^", ms=4,
+                      label="two linear laws blended by amplitude (trained)")
+        ax[1, j].plot(Bd["amps"], np.degrees(np.angle(z)), color=C[6], ls="--", lw=2, marker="^", ms=4)
     for val, lab, ls in [(n_lqg, "LQG compensator k_LQG(iω₀)", "--"),
                          (n_tr, "full-state transient optimum (OA, N → ∞)", "-.")]:
         ax[1, j].axhline(np.degrees(np.angle(val)), color=INK2 if ls == "--" else INK, ls=ls, lw=1.2, label=lab)
