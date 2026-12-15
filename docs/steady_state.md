@@ -356,16 +356,11 @@ What this shows:
 
    Where does the edge come from? In the full-state N → ∞ problem nonlinearity is worth only
    1.1 % (A_lin vs A*, §5.4), yet the X-only linear controller sits 5.3 % above A* at β = 0.
-   The floors give the clue. With more transient training the linear floor got *worse*
-   (ℓ_floor 0.190 → 0.201, 0.315 → 0.331, 0.148 → 0.155), 37 / 47 / 10 % above J_LQG. The neural
-   floor is 7 / 6 / 3 % above it. A linear law has a single small-signal transfer function and
-   must split it between two jobs: fast, high-SNR decay from R ≈ 0.7, and noise suppression at
-   R ~ N^{-1/2}. The network does not have to compromise. Its response to large X (≈ saturated,
-   transient-optimal) and to small X (≈ LQG compensator, §5.3) are set independently. The network
-   is a learned **gain schedule** in amplitude, and the first-order variable that schedules it is
-   |X|, which spans ~2 decades over the transient. That explains why it wins on A *and* on the
-   floor at once. It also predicts that the advantage grows with the dynamic range of R, i.e.
-   with N.
+   With more transient training the linear floor also got *worse* (ℓ_floor 0.190 → 0.201,
+   0.315 → 0.331, 0.148 → 0.155; 37 / 47 / 10 % above J_LQG, the neural floor 7 / 6 / 3 %). That
+   suggested a compromise between the transient and the floor. §5.6 tests this: the floor part is
+   real, but it is *not* what costs the linear law its transient. The edge on A comes from a
+   continuous phase schedule inside the transient.
 4. **One controller does both jobs.** The transient-trained networks also hold the noise floor:
    their linearizations are within 3.0 / 7.8 / 1.3 % of the LQG bound (fig 8b, dashed). Their
    simulated floors are ℓ_floor = 0.158 / 0.240 / 0.146 vs J_LQG = 0.147 / 0.225 / 0.142.
@@ -373,6 +368,73 @@ What this shows:
    attained transient cost rises from +1.2 % (β = 0) to +7.5 % (β = 3π/4). This is the transient
    counterpart of the β-dependence of J_LQG − J_full in §2: what varies with β is how well
    the controller can infer the state from X.
+
+### 5.6 Mechanism: what the network does that a linear law cannot
+
+**Describing function.** `scripts/describing_function.py` drives a controller with
+X = a cos ωt, each delay tap seeing a cos ω(t − τᵢ), and takes the first harmonic,
+N(a, ω) = (2/aT)∫₀ᵀ u e^{−iωt} dt. For a linear law N = k(iω) for every a, and saturation only
+shrinks |N|. Two theory references at ω₀:
+
+- **small signals:** the LQG compensator k_LQG(iω₀) (§2);
+- **large signals:** the full-state transient optimum of §5.4, u = −(K₁ Re z′ + K₂ Im z′) with
+  z′ = z e^{−iβ} and K = (5.22, 3.82). For a sinusoid, Im z′ is X delayed by a quarter period, so
+  N_tr = (−K₁ + iK₂) e^{−iβ}, i.e. |N_tr| = 6.47 at phase 143.8° − β.
+
+| β | net, a ≤ 0.05 | k_LQG(iω₀) | net, a = 1 | N_tr (theory) | trained linear (all a) |
+|---|---|---|---|---|---|
+| 0 | 2.77 ∠ 167° | 3.00 ∠ 173° | 2.37 ∠ 144° | ∠ 144° | 2.56 ∠ 155° |
+| π/2 | 1.87 ∠ 98° | 2.11 ∠ 94° | 2.46 ∠ 43° | ∠ 54° | 3.64 ∠ 70° |
+| 3π/4 | 5.17 ∠ 12° | 4.85 ∠ 21° | 2.41 ∠ 7° | ∠ 9° | 7.08 ∠ 9° |
+
+(fig 10, `runs/mechanism_e.json`, `runs/describing_local_beta*.json`; the second seed agrees:
+165° → 146°, 95° → 44°, 10° → 5°.)
+
+**The transient-trained network is a continuous amplitude schedule between the two optimal
+laws.**
+- For R ≲ 0.1 it is ≈ the LQG compensator.
+- Toward the sync amplitude its phase rotates onto the full-state transient optimum (exact at
+  β = 0 and 3π/4, 11° off at π/2). The rotation is −23°, −55° and −5° across a ∈ [0.1, 1].
+- The best linear law has to pick one phase for all a. It picks one in between (155° between
+  173° and 144°, 70° between 94° and 54°). At 3π/4 the two endpoints are 12° apart and it
+  takes the transient one.
+- The phase spread φ_LQG − φ_tr = 30°, 40°, 12° matches the ordering of where the neural edge
+  is small (3π/4: 0.9 %), though not 0 vs π/2 (4.1 % vs 3.5 %).
+
+**Switched-controller test** (`eval_transient.py --switched`, same 32 starts). The H₂-optimal
+4-delay law replaces each controller below an amplitude estimate
+Â = √(X² + X(t − T₀/4)²) ≈ θ (logistic in ln Â, width 0.5).
+
+| β | linear | linear → H₂ (θ = 0.03 / 0.1) | neural | neural → H₂ (θ = 0.03 / 0.1) |
+|---|---|---|---|---|
+| 0: A | 1705 | 1705 / 1703 | 1638 | 1637 / 1637 |
+| 0: ℓ_floor | 0.201 | 0.154 / 0.154 | 0.158 | 0.153 / 0.153 |
+| π/2: A | 1743 | 1742 / 1742 | 1685 | 1684 / 1685 |
+| π/2: ℓ_floor | 0.331 | 0.227 / 0.225 | 0.240 | 0.225 / 0.225 |
+| 3π/4: A | 1756 | 1756 / 1756 | 1740 | 1740 / 1741 |
+| 3π/4: ℓ_floor | 0.155 | 0.143 / 0.143 | 0.146 | 0.143 / 0.143 |
+
+- **A switch at the floor fixes the linear controller's floor completely, but not its
+  transient.** Its A moves by ≤ 0.15 %. The neural controller's floor improves by the remaining
+  2–6 % to the H₂ value, and its A is unchanged. So the floor/transient compromise is real but
+  decoupled from A.
+- **The 0.9–4.1 % neural edge sits entirely in the transient, R ≈ 0.05–0.7.** There the
+  network's phase rotates continuously. (A_early over t < 5 carries all of A in every case.)
+
+**A two-tap realization is not enough.** I tried
+u = Re N(Â)·X − Im N(Â)·X_q, with the network's measured N(a, ω₀) or the theory interpolation
+k_LQG → N_tr, and quadrature X_q = [X(t−d) − cos(ω₀d)X]/sin(ω₀d). Quick test, N = 500, 4 starts,
+β = 0 (reference: network A = 350):
+- **network's measured schedule:** A = 419–443 for d = 0.2–0.4, and 434 with d = T₀/4;
+- **theory schedule:** A = 507 with d = T₀/4, and unstable at the floor for short d.
+
+During the transient R decays at σ ≈ 0.5–1, comparable to ω₀, so the input is far from a
+sinusoid. The network's response at the complex frequency s = −σ + iω₀ matters and is not fixed by
+N(a, ω₀). (Probing N at complex s with a frozen envelope is ill-posed for the networks: their
+taps reach 2T₀ and the probe inflates them by e^{στ} ~ 10⁵.) The describing function identifies
+*what* the network schedules, but an interpretable surrogate has to schedule the whole delay
+filter, not one complex gain. The natural candidate is u = sat(Σᵢ aᵢ(Â) X(t − τᵢ)): two 4-delay
+laws blended by a learnable logistic in ln Â. That is ~12 parameters, trained end to end.
 
 ## 6. Consequences for the project
 
@@ -382,9 +444,9 @@ What this shows:
 - The transient is where training on the right objective pays: 20–30 % over the
   steady-state-optimal design. But it is not where *nonlinearity* pays much. The full-state
   N → ∞ optimum is linear plus saturation to 1 %, and the network's edge over trained linear delayed
-  feedback is 0.9–4.1 % on A (confirmed with longer linear training), and it comes from
-  amplitude gain-scheduling: the same weights also keep the floor near LQG, which no single
-  linear law does. A paper-level claim should be framed as
+  feedback is 0.9–4.1 % on A (confirmed with longer linear training). Its describing function
+  rotates with amplitude from the full-state transient optimum to the LQG compensator (§5.6).
+  That continuous schedule inside the transient is what a single linear law cannot copy. A paper-level claim should be framed as
   "learned controllers reach two different bounds (LQG floor, OA transient bound) with one
   set of weights", not "neural beats linear".
 - The remaining open direction where learning should matter qualitatively is robustness /

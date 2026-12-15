@@ -214,3 +214,80 @@ class OUExcitation(Controller):
         self.u = a * u + self.sigma * math.sqrt(1 - a * a) * torch.randn(
             u.shape, generator=self.gen, dtype=u.dtype, device=u.device)
         return u
+
+
+class AmplitudeSwitched(Controller):
+    r"""Gain schedule between two delayed-feedback laws by the mean-field amplitude:
+        A_hat = sqrt(X(t)^2 + X(t - T0/4)^2)       (exact amplitude for a sinusoid at w0),
+        w     = sigmoid( ln(A_hat / theta) / width ),
+        u     = clip( w u_big + (1 - w) u_small, +-u_max )   (u_big is already saturated:
+                a hard clip keeps it unchanged where w ~ 1).
+    `big` and `small` are delayed-feedback controllers with shared delays (m,); their
+    delays and one quarter-period tap are concatenated."""
+
+    def __init__(self, big, small, theta, width=0.5, quarter=math.pi / 2, u_max=2.0):
+        super().__init__()
+        self.big, self.small = big, small
+        self.theta, self.width, self.u_max = float(theta), float(width), u_max
+        self.register_buffer("quarter", _t([quarter]))
+        self.mb = int(big.delays().numel())
+        self.max_delay = max(big.max_delay, small.max_delay, quarter)
+
+    def delays(self):
+        db, ds_ = self.big.delays(), self.small.delays()
+        q = self.quarter.to(db)
+        return torch.cat([db.reshape(-1), ds_.reshape(-1).to(db), q])
+
+    def weight(self, x_now, x_q):
+        A = torch.sqrt(x_now ** 2 + x_q ** 2 + 1e-30)
+        return torch.sigmoid(torch.log(A / self.theta) / self.width)
+
+    def forward(self, x_now, x_del, t):
+        mb = self.mb
+        ub = self.big(x_now, x_del[:, :mb], t)
+        us = self.small(x_now, x_del[:, mb:-1], t)
+        w = self.weight(x_now, x_del[:, -1])
+        u = w * ub + (1 - w) * us
+        return u.clamp(-self.u_max, self.u_max) if self.u_max is not None else u
+
+
+class DFScheduled(Controller):
+    r"""Two-tap linear law with an amplitude-scheduled complex gain ("describing-function control"):
+        X_q   = [X(t - d) - cos(w0 d) X] / sin(w0 d)   (quadrature, exact for a sinusoid at w0;
+                d = T0/4 gives X(t - T0/4), a short d is less biased while R decays fast),
+        A_hat = sqrt(X^2 + X_q^2),
+        raw   = Re N(A_hat) X - Im N(A_hat) X_q          (transfer function N at w0 for a sinusoid),
+        u     = u_max tanh(raw / u_max)   if saturate  else  clip(raw, +-u_max).
+    N(a) is given on a log-amplitude grid (linear interpolation of Re N, Im N; held constant
+    beyond the ends), e.g. a trained controller's measured describing function (which already
+    contains its saturation: use saturate=False) or a theory schedule between k_LQG(i w0) and
+    the full-state transient-optimal gain (saturate=True)."""
+
+    def __init__(self, amps, N_re, N_im, quarter=math.pi / 2, u_max=2.0, saturate=False, w0=1.0):
+        super().__init__()
+        self.register_buffer("loga", torch.log(_t(amps)))
+        self.register_buffer("Nre", _t(N_re))
+        self.register_buffer("Nim", _t(N_im))
+        self.register_buffer("quarter", _t([quarter]))
+        self.u_max, self.saturate = u_max, saturate
+        self.cq, self.sq = math.cos(w0 * quarter), math.sin(w0 * quarter)
+        self.max_delay = quarter
+
+    def delays(self):
+        return self.quarter
+
+    def _interp(self, la, y):
+        g = self.loga.to(la)
+        la = la.clamp(g[0], g[-1])
+        i = torch.searchsorted(g, la.contiguous()).clamp(1, len(g) - 1)
+        w = (la - g[i - 1]) / (g[i] - g[i - 1])
+        y = y.to(la)
+        return y[i - 1] + w * (y[i] - y[i - 1])
+
+    def forward(self, x_now, x_del, t):
+        xq = (x_del[:, 0] - self.cq * x_now) / self.sq
+        la = 0.5 * torch.log(x_now ** 2 + xq ** 2 + 1e-30)
+        raw = self._interp(la, self.Nre) * x_now - self._interp(la, self.Nim) * xq
+        if self.u_max is None:
+            return raw
+        return self.u_max * torch.tanh(raw / self.u_max) if self.saturate else raw.clamp(-self.u_max, self.u_max)

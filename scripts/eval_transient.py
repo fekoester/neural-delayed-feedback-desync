@@ -36,6 +36,16 @@ ap.add_argument("--stat", nargs="*", default=[], help="train_stationary.py run d
 ap.add_argument("--kur", nargs="*", default=[], help="train.py run dirs (NeuralDelay)")
 ap.add_argument("--h2-json", default=None)
 ap.add_argument("--h2-kinds", nargs="*", default=["proportional", "rp", "pyragas", "linear4"])
+ap.add_argument("--switched", nargs="+", action="append", default=[], metavar="ARG",
+                help="BIG SMALL THETA [WIDTH]: amplitude gain schedule (controllers.AmplitudeSwitched). "
+                     "BIG/SMALL: a train_stationary run dir or 'h2' (H2-optimal linear4 at this beta, needs --h2-json)")
+ap.add_argument("--dfsched", nargs=2, action="append", default=[], metavar=("JSON", "NAME"),
+                help="DFScheduled from controller NAME's describing function in JSON (scripts/describing_function.py)")
+ap.add_argument("--dfsched-theory", nargs=2, type=float, action="append", default=[], metavar=("THETA", "WIDTH"),
+                help="DFScheduled, theory schedule: N = k_LQG(i w0) -> full-state transient-optimal gain "
+                     "(runs/oa_transient_bound.json), polar interpolation with sigmoid(ln(a/THETA)/WIDTH)")
+ap.add_argument("--q-delay", type=float, default=math.pi / 2, help="quadrature tap of DFScheduled")
+ap.add_argument("--t-split", type=float, default=5.0, help="A is also split into [0, t_split) and [t_split, T)")
 ap.add_argument("--quantiles", action="store_true", help="quantile frequency grid instead of i.i.d.")
 ap.add_argument("--device", default="cpu")
 ap.add_argument("--out", required=True)
@@ -79,6 +89,8 @@ def summarize(name, t, R2, u2, **extra):
                A=float(exc.mean()), A_se=float(exc.std() / math.sqrt(len(exc))), A_traj=exc.tolist(),
                A_R2=float(_trap(R2 - R2[:, fl].mean(), t, axis=1).mean()),
                A_u2=float(_trap(u2 - u2[:, fl].mean(), t, axis=1).mean()), floor_J=float(ell_floor),
+               A_early=float(_trap((ell - ell_floor)[:, t < a.t_split], t[t < a.t_split], axis=1).mean()),
+               A_late=float(_trap((ell - ell_floor)[:, t >= a.t_split - 1e-9], t[t >= a.t_split - 1e-9], axis=1).mean()),
                t_hit=float(t[hit[0]]) if len(hit) else None, floor_NR2=float(R2[:, fl].mean()),
                floor_NR2_se=float(R2[:, fl].mean(1).std() / math.sqrt(R2.shape[0])),
                floor_Nu2=float(u2[:, fl].mean()), t=t[keep].tolist(), NR2_curve=m[keep].tolist(),
@@ -88,12 +100,30 @@ def summarize(name, t, R2, u2, **extra):
     return res
 
 
-out = dict(beta=a.beta, lam=a.lam, N=a.N, T=a.T, n_states=a.n_states, quantiles=a.quantiles, hit=a.hit, results=[])
-for d in a.stat:
+def load_stat(d):
     ra = json.loads((Path(d) / "args.json").read_text())
     c = C.NeuralDelay(m=ra["m"], hidden=tuple(h for h in ra["hidden"] if h > 0), tau_init=np.linspace(0.25, 1, ra["m"]) * T0,
                       tau_min=2 * ra["dt"], tau_max=2 * T0, u_max=2.0, dtype=DT)
     c.load_state_dict(torch.load(Path(d) / "ctrl.pt", map_location="cpu", weights_only=False))
+    return c, ra
+
+
+def load_h2_linear4():
+    L = [r for r in json.loads(Path(a.h2_json).read_text()) if r["kind"] == "linear4" and r.get("feasible", True)
+         and abs(r["beta"] - beta) < 1e-6 and abs(r["lam"] - a.lam) < 1e-9][0]
+    c = C.NeuralDelay(m=len(L["a"]), hidden=(), tau_min=2 * 0.02, tau_max=2 * T0, u_max=None, dtype=DT)
+    c.mlp[-1].weight.data.zero_()
+    c.init_linear(L["a0"], L["a"], L["taus"], mlp_scale=0.0)
+    return c
+
+
+def load_any(spec):
+    return load_h2_linear4() if spec == "h2" else load_stat(spec)[0]
+
+
+out = dict(beta=a.beta, lam=a.lam, N=a.N, T=a.T, n_states=a.n_states, quantiles=a.quantiles, hit=a.hit, results=[])
+for d in a.stat:
+    c, ra = load_stat(d)
     out["results"].append(summarize(Path(d).name, *run(c), kind="neural", run=str(d), init=ra.get("init", "incoherent")))
 for d in a.kur:
     ra = json.loads((Path(d) / "args.json").read_text())
@@ -102,6 +132,34 @@ for d in a.kur:
                       tau_min=2 * bank["dt"], tau_max=tau_max, u_max=ra["u_max"], dtype=DT)
     c.load_state_dict(torch.load(Path(d) / "ctrl.pt", map_location="cpu", weights_only=False))
     out["results"].append(summarize(Path(d).name, *run(c), kind="neural", run=str(d), init="train.py"))
+for sw in a.switched:
+    big, small, theta = sw[0], sw[1], float(sw[2])
+    width = float(sw[3]) if len(sw) > 3 else 0.5
+    c = C.AmplitudeSwitched(load_any(big), load_any(small), theta=theta, width=width)
+    nm = f"sw[{Path(big).name}|{Path(small).name}|{theta:g}|{width:g}]"
+    out["results"].append(summarize(nm, *run(c), kind="switched", big=big, small=small, theta=theta, width=width))
+for js, nm in a.dfsched:
+    D = json.loads(Path(js).read_text())
+    iw = int(np.argmin(np.abs(np.array(D["omegas"]) - 1.0)))
+    c0 = [c for c in D["controllers"] if c["name"] == nm][0]
+    c = C.DFScheduled(D["amps"], c0["N_re"][iw], c0["N_im"][iw], saturate=False, quarter=a.q_delay)
+    out["results"].append(summarize(f"dfs[{nm}|d={a.q_delay:.2f}]", *run(c), kind="dfsched", source=js, src_name=nm))
+for theta, width in a.dfsched_theory:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import lqg_bound as Q
+    r = Q.lqg(a.lam, beta)
+    n_small = complex(r["k_D"] + r["k_c"] / (1j - r["k_pole"]))
+    Kt = json.loads((Path(__file__).resolve().parents[1] / "runs" / "oa_transient_bound.json").read_text())["best_lin_K"]
+    n_large = complex(-Kt[0] + 1j * Kt[1]) * complex(math.cos(beta), -math.sin(beta))
+    amps = np.logspace(-3, 0.3, 67)
+    w = 1 / (1 + np.exp(-np.log(amps / theta) / width))
+    ph_s = np.angle(n_small)
+    dph = (np.angle(n_large) - ph_s + np.pi) % (2 * np.pi) - np.pi
+    Nz = np.exp((1 - w) * np.log(abs(n_small)) + w * np.log(abs(n_large)) + 1j * (ph_s + w * dph))
+    c = C.DFScheduled(amps, Nz.real, Nz.imag, saturate=True, quarter=a.q_delay)
+    out["results"].append(summarize(f"dfs[theory|{theta:g}|{width:g}|d={a.q_delay:.2f}]", *run(c), kind="dfsched_theory",
+                                    theta=theta, width=width, n_small=[n_small.real, n_small.imag],
+                                    n_large=[n_large.real, n_large.imag]))
 if a.h2_json:
     lin = [L for L in json.loads(Path(a.h2_json).read_text())
            if L.get("feasible", True) and abs(L["beta"] - beta) < 1e-6 and abs(L["lam"] - a.lam) < 1e-9
