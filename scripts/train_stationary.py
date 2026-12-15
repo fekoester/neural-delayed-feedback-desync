@@ -56,6 +56,12 @@ ap.add_argument("--blend", default=None, metavar="BIG_JSON",
 ap.add_argument("--blend-theta", type=float, default=0.1)
 ap.add_argument("--blend-s", type=float, default=0.5)
 ap.add_argument("--blend-d", type=float, default=0.4)
+ap.add_argument("--beta-range", type=float, nargs=2, default=None, metavar=("LO", "HI"),
+                help="units of pi: draw beta per trajectory (stratified uniform) in [LO, HI); --beta is then ignored "
+                     "except for logging the LQG reference")
+ap.add_argument("--arch", choices=["delay", "gru"], default="delay", help="gru: controllers.AdaptiveGRU")
+ap.add_argument("--gru-hidden", type=int, default=32)
+ap.add_argument("--gru-every", type=int, default=5)
 ap.add_argument("--out", required=True)
 a = ap.parse_args()
 torch.set_num_threads(a.threads)
@@ -71,6 +77,9 @@ with torch.no_grad():
     ctrl.lin.normal_(0, 0.05)
     if not any(h > 0 for h in a.hidden):  # linear-only: same N(0, 0.05) start as the skip connection
         ctrl.mlp[-1].weight.zero_()
+if a.arch == "gru":
+    ctrl = C.AdaptiveGRU(m=a.m, hidden=a.gru_hidden, tau_init=np.linspace(0.05, 0.5, a.m) * T0, tau_min=2 * a.dt,
+                         tau_max=2 * T0, every=a.gru_every, dtype=DT)
 if a.blend:
     if not a.init_h2:
         raise SystemExit("--blend needs --init-h2 for the small-amplitude law")
@@ -96,7 +105,12 @@ lqg = LQ.lqg(a.lam, beta)
 print(f"LQG bound J = {lqg['J_lqg']:.4f}  (full state {lqg['J_full']:.4f})", flush=True)
 log, t0 = [], time.time()
 for it in range(a.iters + 1):
-    sysm = OANoise(a.B, H.W0, H.DELTA, 0.2, a.N, beta=beta, dtype=DT)
+    if a.beta_range:
+        lo, hi = a.beta_range
+        bb = math.pi * (lo + (hi - lo) * (torch.arange(a.B, dtype=DT) + torch.rand(a.B, generator=gen, dtype=DT)) / a.B)
+    else:
+        bb = beta
+    sysm = OANoise(a.B, H.W0, H.DELTA, 0.2, a.N, beta=bb, dtype=DT)
     z0 = torch.complex(torch.randn(a.B, generator=gen, dtype=DT), torch.randn(a.B, generator=gen, dtype=DT))
     z0 = z0 * math.sqrt(0.5 / a.N)
     sim = simulate.Simulator(sysm, ctrl, dt=a.dt, differentiable=True, generator=gen,
@@ -111,12 +125,25 @@ for it in range(a.iters + 1):
                          torch.zeros(a.B, sim.hist_c.L, dtype=torch.complex128) if sim.hist_c is not None else None)
     opt.zero_grad(set_to_none=True)
     _, ro = sim.run(z0, a.T, t_skip=a.t_skip, record=False)
+    Li = a.N * (ro.terms["R2"] + a.lam * ro.terms["u2"])  # per trajectory
     NR2, Nu2 = a.N * ro.terms["R2"].mean(), a.N * ro.terms["u2"].mean()
     L = NR2 + a.lam * Nu2
     L.backward()
     gn = torch.nn.utils.clip_grad_norm_(ctrl.parameters(), a.clip)
     opt.step()
-    if it % a.log_every == 0 or it == a.iters:
+    if (it % a.log_every == 0 or it == a.iters) and (a.beta_range or a.arch == "gru"):
+        nbin = 8
+        lo, hi = a.beta_range if a.beta_range else (a.beta, a.beta + 1e-9)
+        bins = [float(Li[i * a.B // nbin:(i + 1) * a.B // nbin].mean()) for i in range(nbin)]
+        rec = dict(it=it, L=L.item(), NR2=NR2.item(), Nu2=Nu2.item(), grad_norm=float(gn), L_bins=bins,
+                   bin_beta=[lo + (hi - lo) * (i + 0.5) / nbin for i in range(nbin)], t=time.time() - t0,
+                   taus=ctrl.delays().detach().tolist())
+        log.append(rec)
+        print(f"it {it:4d} batch J {L.item():.4f} (NR2 {NR2.item():.3f} Nu2 {Nu2.item():.3f}) | per beta-bin "
+              + " ".join(f"{v:.2f}" for v in bins) + f" | |g| {float(gn):.1e} [{rec['t']:.0f}s]", flush=True)
+        (out / "log.json").write_text(json.dumps(log))
+        torch.save(ctrl.state_dict(), out / "ctrl.pt")
+    elif it % a.log_every == 0 or it == a.iters:
         a0, av, tv = st.linearize_controller(ctrl)
         a0, av, tv = float(a0), np.asarray(av, float).tolist(), np.asarray(tv, float).tolist()
         hr, hu = H.h2_cost(a0, av, tv, beta)

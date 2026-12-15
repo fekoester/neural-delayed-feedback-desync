@@ -361,3 +361,54 @@ class BlendedLinear(Controller):
             return dict(big=dict(a0=self.big.lin[0].item(), a=self.big.lin[1:].tolist(), taus=self.big.delays().tolist()),
                         small=dict(a0=self.small.lin[0].item(), a=self.small.lin[1:].tolist(), taus=self.small.delays().tolist()),
                         theta=math.exp(self.log_theta.item()), s=math.exp(self.log_s.item()), d=self.d().item())
+
+
+class AdaptiveGRU(Controller):
+    r"""Adaptive delayed feedback: a GRU sets the gains of a linear delayed law online.
+        f   = (X(t), X(t - tau_1), ..., X(t - tau_m))          (tau learnable),
+        h   <- GRU( [tanh(c f), u(t - dt) / u_max, ln(|f|^2/(m+1) + 1e-6) / 5],  h )   every `every` steps,
+        g   = gain_scale * W h + b,
+        u   = u_max tanh( g . f / u_max ).
+    u is linear in the measured signal for a given internal state (u = 0 at X = 0), and the state
+    sees the controller's own past output (efference copy): enough to identify the actuation
+    phase beta from the closed-loop response and to schedule the gains on amplitude."""
+
+    def __init__(self, m=4, hidden=32, tau_init=None, tau_min=0.04, tau_max=4 * math.pi, u_max=2.0,
+                 every=5, in_scale=5.0, gain_scale=5.0, dtype=torch.float64):
+        super().__init__()
+        self.m, self.tau_min, self.tau_max, self.max_delay = m, tau_min, tau_max, tau_max
+        if tau_init is None:
+            tau_init = torch.linspace(tau_min, tau_max, m + 2)[1:-1]
+        p = ((torch.as_tensor(tau_init, dtype=torch.float64) - tau_min) / (tau_max - tau_min)).clamp(1e-4, 1 - 1e-4)
+        self.theta = nn.Parameter(torch.log(p / (1 - p)).to(dtype))
+        self.cell = nn.GRUCell(m + 3, hidden, dtype=dtype)
+        self.head = nn.Linear(hidden, m + 1, dtype=dtype)
+        with torch.no_grad():
+            self.head.weight.mul_(0.1)
+            self.head.bias.zero_()
+        self.hidden, self.u_max, self.every = hidden, u_max, every
+        self.in_scale, self.gain_scale = in_scale, gain_scale
+        self.h = None
+
+    def delays(self):
+        return self.tau_min + (self.tau_max - self.tau_min) * torch.sigmoid(self.theta)
+
+    def reset(self, batch, generator=None, dtype=None, device="cpu"):
+        dtype = dtype or self.theta.dtype
+        self.h = torch.zeros(batch, self.hidden, dtype=self.theta.dtype, device=device)
+        self.u_prev = torch.zeros(batch, dtype=self.theta.dtype, device=device)
+        self.k, self.g = 0, None
+
+    def forward(self, x_now, x_del, t):
+        f = torch.cat([x_now.unsqueeze(-1), x_del], -1).to(self.theta)
+        if self.h is None or self.h.shape[0] != f.shape[0]:
+            self.reset(f.shape[0], device=f.device)
+        if self.k % self.every == 0 or self.g is None:
+            la = torch.log((f * f).mean(-1, keepdim=True) + 1e-6) / 5
+            inp = torch.cat([torch.tanh(self.in_scale * f), (self.u_prev / self.u_max).unsqueeze(-1), la], -1)
+            self.h = self.cell(inp, self.h)
+            self.g = self.gain_scale * self.head(self.h)
+        self.k += 1
+        u = self.u_max * torch.tanh((self.g * f).sum(-1) / self.u_max)
+        self.u_prev = u
+        return u.to(x_now.dtype)
