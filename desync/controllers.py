@@ -291,3 +291,73 @@ class DFScheduled(Controller):
         if self.u_max is None:
             return raw
         return self.u_max * torch.tanh(raw / self.u_max) if self.saturate else raw.clamp(-self.u_max, self.u_max)
+
+
+class _LinearTaps(nn.Module):
+    """a0 X + sum_i a_i X(t - tau_i), tau_i = tau_min + (tau_max - tau_min) sigmoid(theta_i)."""
+
+    def __init__(self, a0, a, taus, tau_min, tau_max, dtype=torch.float64):
+        super().__init__()
+        self.tau_min, self.tau_max = tau_min, tau_max
+        p = ((torch.as_tensor(taus, dtype=torch.float64) - tau_min) / (tau_max - tau_min)).clamp(1e-4, 1 - 1e-4)
+        self.theta = nn.Parameter(torch.log(p / (1 - p)).to(dtype))
+        self.lin = nn.Parameter(torch.as_tensor([a0, *a], dtype=dtype))
+
+    def delays(self):
+        return self.tau_min + (self.tau_max - self.tau_min) * torch.sigmoid(self.theta)
+
+    def forward(self, x_now, x_del):
+        return torch.cat([x_now.unsqueeze(-1), x_del], -1).to(self.lin) @ self.lin
+
+
+class BlendedLinear(Controller):
+    r"""Two delayed linear laws blended by the mean-field amplitude (a learnable gain schedule):
+        X_q   = [X(t - d) - cos(w0 d) X] / sin(w0 d),     A_hat = sqrt(X^2 + X_q^2),
+        w     = sigmoid( (ln A_hat - ln theta) / s ),
+        u     = u_max tanh( [w L_big + (1 - w) L_small] / u_max ),
+        L     = a0 X + sum_i a_i X(t - tau_i)   (4 delays each).
+    Learnable: both gain vectors and delay sets, ln theta, ln s, and d in (d_min, d_max).
+    Delay-type parameters (the tau logits and d's logit) are exposed by `delay_parameters()`."""
+
+    def __init__(self, big, small, theta=0.1, s=0.5, d=0.4, d_min=0.1, d_max=math.pi / 2,
+                 tau_min=0.04, tau_max=4 * math.pi, u_max=2.0, w0=1.0, dtype=torch.float64):
+        super().__init__()
+        self.big = _LinearTaps(*big, tau_min, tau_max, dtype)
+        self.small = _LinearTaps(*small, tau_min, tau_max, dtype)
+        self.log_theta = nn.Parameter(torch.tensor(math.log(theta), dtype=dtype))
+        self.log_s = nn.Parameter(torch.tensor(math.log(s), dtype=dtype))
+        p = (d - d_min) / (d_max - d_min)
+        self.d_logit = nn.Parameter(torch.tensor(math.log(p / (1 - p)), dtype=dtype))
+        self.d_min, self.d_max, self.u_max, self.w0 = d_min, d_max, u_max, w0
+        self.m_big = len(big[1])
+        self.max_delay = tau_max
+
+    def d(self):
+        return self.d_min + (self.d_max - self.d_min) * torch.sigmoid(self.d_logit)
+
+    def delays(self):
+        return torch.cat([self.big.delays(), self.small.delays(), self.d().reshape(1)])
+
+    def delay_parameters(self):
+        return [self.big.theta, self.small.theta, self.d_logit]
+
+    def weight(self, x_now, x_d):
+        wd = self.w0 * self.d()
+        xq = (x_d - torch.cos(wd) * x_now) / torch.sin(wd)
+        la = 0.5 * torch.log(x_now ** 2 + xq ** 2 + 1e-30)
+        return torch.sigmoid((la - self.log_theta) / torch.exp(self.log_s))
+
+    def forward(self, x_now, x_del, t):
+        mb = self.m_big
+        xd = x_del.to(self.log_theta)
+        xn = x_now.to(self.log_theta)
+        w = self.weight(xn, xd[:, -1])
+        raw = w * self.big(xn, xd[:, :mb]) + (1 - w) * self.small(xn, xd[:, mb:-1])
+        u = self.u_max * torch.tanh(raw / self.u_max) if self.u_max is not None else raw
+        return u.to(x_now.dtype)
+
+    def describe(self):
+        with torch.no_grad():
+            return dict(big=dict(a0=self.big.lin[0].item(), a=self.big.lin[1:].tolist(), taus=self.big.delays().tolist()),
+                        small=dict(a0=self.small.lin[0].item(), a=self.small.lin[1:].tolist(), taus=self.small.delays().tolist()),
+                        theta=math.exp(self.log_theta.item()), s=math.exp(self.log_s.item()), d=self.d().item())

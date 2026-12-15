@@ -102,6 +102,11 @@ def summarize(name, t, R2, u2, **extra):
 
 def load_stat(d):
     ra = json.loads((Path(d) / "args.json").read_text())
+    if ra.get("blend"):
+        z = (0.0, [0.0] * ra["m"], [1.0] * ra["m"])
+        c = C.BlendedLinear(z, z, tau_min=2 * ra["dt"], tau_max=2 * T0, dtype=DT)
+        c.load_state_dict(torch.load(Path(d) / "ctrl.pt", map_location="cpu", weights_only=False))
+        return (c, ra) if True else c
     c = C.NeuralDelay(m=ra["m"], hidden=tuple(h for h in ra["hidden"] if h > 0), tau_init=np.linspace(0.25, 1, ra["m"]) * T0,
                       tau_min=2 * ra["dt"], tau_max=2 * T0, u_max=2.0, dtype=DT)
     c.load_state_dict(torch.load(Path(d) / "ctrl.pt", map_location="cpu", weights_only=False))

@@ -50,6 +50,12 @@ ap.add_argument("--init", choices=["incoherent", "sync"], default="incoherent",
                 help="sync: start on the OA synchronized state (R* = 0.707, random phase, uncontrolled "
                      "history), so the loss includes the desynchronization transient")
 ap.add_argument("--init-h2", default=None, help="h2_beta.json: start from the H2-optimal 4-delay linear controller at (beta, lam)")
+ap.add_argument("--blend", default=None, metavar="BIG_JSON",
+                help="train controllers.BlendedLinear instead: L_big from this linear-run summary (runs/linh2L_final.json "
+                     "format, entry at --beta), L_small from the H2-optimal linear4 (--init-h2 file required)")
+ap.add_argument("--blend-theta", type=float, default=0.1)
+ap.add_argument("--blend-s", type=float, default=0.5)
+ap.add_argument("--blend-d", type=float, default=0.4)
 ap.add_argument("--out", required=True)
 a = ap.parse_args()
 torch.set_num_threads(a.threads)
@@ -65,14 +71,25 @@ with torch.no_grad():
     ctrl.lin.normal_(0, 0.05)
     if not any(h > 0 for h in a.hidden):  # linear-only: same N(0, 0.05) start as the skip connection
         ctrl.mlp[-1].weight.zero_()
-if a.init_h2:
+if a.blend:
+    if not a.init_h2:
+        raise SystemExit("--blend needs --init-h2 for the small-amplitude law")
+    Bg = json.loads(Path(a.blend).read_text())["runs"]
+    Bg = [v for v in Bg.values() if abs(v["beta"] - a.beta) < 1e-9][0]
+    Ls = [r for r in json.loads(Path(a.init_h2).read_text()) if r["kind"] == "linear4"
+          and abs(r["beta"] - a.beta * math.pi) < 1e-6 and abs(r["lam"] - a.lam) < 1e-9][0]
+    ctrl = C.BlendedLinear((Bg["a0"], Bg["a"], Bg["taus"]), (Ls["a0"], Ls["a"], Ls["taus"]),
+                           theta=a.blend_theta, s=a.blend_s, d=a.blend_d, tau_min=2 * a.dt, tau_max=2 * T0, dtype=DT)
+    print("init blend:", json.dumps(ctrl.describe()), flush=True)
+elif a.init_h2:
     L = [r for r in json.loads(Path(a.init_h2).read_text()) if r["kind"] == "linear4"
          and abs(r["beta"] - a.beta * math.pi) < 1e-6 and abs(r["lam"] - a.lam) < 1e-9][0]
     ctrl.init_linear(L["a0"], L["a"], L["taus"], mlp_scale=0.0 if not any(h > 0 for h in a.hidden) else 1e-2)
     print(f"init from H2-optimal linear4: a0 {L['a0']:.3f} a {L['a']} taus {L['taus']}", flush=True)
+dly = ctrl.delay_parameters() if hasattr(ctrl, "delay_parameters") else [ctrl.theta]
 opt = torch.optim.Adam([
-    {"params": [p for n, p in ctrl.named_parameters() if n != "theta"], "lr": a.lr},
-    {"params": [ctrl.theta], "lr": a.lr_tau},
+    {"params": [p for p in ctrl.parameters() if all(p is not q for q in dly)], "lr": a.lr},
+    {"params": dly, "lr": a.lr_tau},
 ])
 gen = torch.Generator().manual_seed(a.seed + 1)
 lqg = LQ.lqg(a.lam, beta)
@@ -107,11 +124,15 @@ for it in range(a.iters + 1):
         rec = dict(it=it, L=L.item(), NR2=NR2.item(), Nu2=Nu2.item(), grad_norm=float(gn), a0=a0, a=av, taus=tv,
                    h2_NR2=hr, h2_Nu2=hu, h2_J=hr + a.lam * hu, oa_abscissa=ab, J_lqg=lqg["J_lqg"],
                    t=time.time() - t0)
+        if hasattr(ctrl, "describe"):
+            rec["blend"] = ctrl.describe()
         log.append(rec)
         print(f"it {it:4d} batch J {L.item():.4f} | H2 J {rec['h2_J']:.4f} (LQG {lqg['J_lqg']:.4f}, "
               f"gap {100 * (rec['h2_J'] / lqg['J_lqg'] - 1):+.1f}%) abscissa {ab:+.3f} "
               f"a0 {a0:+.2f} a {np.round(av, 2).tolist()} tau/T0 {np.round(np.array(tv) / T0, 3).tolist()} "
-              f"|g| {float(gn):.1e} [{rec['t']:.0f}s]", flush=True)
+              f"|g| {float(gn):.1e} [{rec['t']:.0f}s]"
+              + (f" | theta {rec['blend']['theta']:.3g} s {rec['blend']['s']:.3g} d {rec['blend']['d']:.3g}" if "blend" in rec else ""),
+              flush=True)
         (out / "log.json").write_text(json.dumps(log))
         torch.save(ctrl.state_dict(), out / "ctrl.pt")
 print("done", flush=True)
