@@ -46,7 +46,7 @@ ap.add_argument("--clip", type=float, default=1.0)
 ap.add_argument("--seed", type=int, default=0)
 ap.add_argument("--threads", type=int, default=1)
 ap.add_argument("--log-every", type=int, default=5)
-ap.add_argument("--init", choices=["incoherent", "sync"], default="incoherent",
+ap.add_argument("--init", choices=["incoherent", "sync", "alt"], default="incoherent",
                 help="sync: start on the OA synchronized state (R* = 0.707, random phase, uncontrolled "
                      "history), so the loss includes the desynchronization transient")
 ap.add_argument("--init-h2", default=None, help="h2_beta.json: start from the H2-optimal 4-delay linear controller at (beta, lam)")
@@ -62,6 +62,9 @@ ap.add_argument("--beta-range", type=float, nargs=2, default=None, metavar=("LO"
 ap.add_argument("--arch", choices=["delay", "gru"], default="delay", help="gru: controllers.AdaptiveGRU")
 ap.add_argument("--gru-hidden", type=int, default=32)
 ap.add_argument("--gru-every", type=int, default=5)
+ap.add_argument("--alt-weight", type=float, default=10.0,
+                help="--init alt (even iterations sync, odd incoherent): loss weight of the incoherent iterations")
+ap.add_argument("--resume", default=None, help="ctrl.pt to start from (same architecture)")
 ap.add_argument("--out", required=True)
 a = ap.parse_args()
 torch.set_num_threads(a.threads)
@@ -95,6 +98,9 @@ elif a.init_h2:
          and abs(r["beta"] - a.beta * math.pi) < 1e-6 and abs(r["lam"] - a.lam) < 1e-9][0]
     ctrl.init_linear(L["a0"], L["a"], L["taus"], mlp_scale=0.0 if not any(h > 0 for h in a.hidden) else 1e-2)
     print(f"init from H2-optimal linear4: a0 {L['a0']:.3f} a {L['a']} taus {L['taus']}", flush=True)
+if a.resume:
+    ctrl.load_state_dict(torch.load(a.resume, map_location="cpu", weights_only=False))
+    print(f"resumed from {a.resume}", flush=True)
 dly = ctrl.delay_parameters() if hasattr(ctrl, "delay_parameters") else [ctrl.theta]
 opt = torch.optim.Adam([
     {"params": [p for p in ctrl.parameters() if all(p is not q for q in dly)], "lr": a.lr},
@@ -115,7 +121,8 @@ for it in range(a.iters + 1):
     z0 = z0 * math.sqrt(0.5 / a.N)
     sim = simulate.Simulator(sysm, ctrl, dt=a.dt, differentiable=True, generator=gen,
                              max_delay=2 * T0 + 5 * a.dt)
-    if a.init == "sync":
+    mode = a.init if a.init != "alt" else ("sync" if it % 2 == 0 else "incoherent")
+    if mode == "sync":
         with torch.no_grad():
             z0 = sysm.init_state(generator=gen)
             z0 = sim.warmup(z0, 2 * T0 + 10 * a.dt)
@@ -128,7 +135,7 @@ for it in range(a.iters + 1):
     Li = a.N * (ro.terms["R2"] + a.lam * ro.terms["u2"])  # per trajectory
     NR2, Nu2 = a.N * ro.terms["R2"].mean(), a.N * ro.terms["u2"].mean()
     L = NR2 + a.lam * Nu2
-    L.backward()
+    (L * (a.alt_weight if a.init == "alt" and mode == "incoherent" else 1.0)).backward()
     gn = torch.nn.utils.clip_grad_norm_(ctrl.parameters(), a.clip)
     opt.step()
     if (it % a.log_every == 0 or it == a.iters) and (a.beta_range or a.arch == "gru"):
@@ -137,9 +144,9 @@ for it in range(a.iters + 1):
         bins = [float(Li[i * a.B // nbin:(i + 1) * a.B // nbin].mean()) for i in range(nbin)]
         rec = dict(it=it, L=L.item(), NR2=NR2.item(), Nu2=Nu2.item(), grad_norm=float(gn), L_bins=bins,
                    bin_beta=[lo + (hi - lo) * (i + 0.5) / nbin for i in range(nbin)], t=time.time() - t0,
-                   taus=ctrl.delays().detach().tolist())
+                   taus=ctrl.delays().detach().tolist(), mode=mode)
         log.append(rec)
-        print(f"it {it:4d} batch J {L.item():.4f} (NR2 {NR2.item():.3f} Nu2 {Nu2.item():.3f}) | per beta-bin "
+        print(f"it {it:4d} [{mode[:4]}] batch J {L.item():.4f} (NR2 {NR2.item():.3f} Nu2 {Nu2.item():.3f}) | per beta-bin "
               + " ".join(f"{v:.2f}" for v in bins) + f" | |g| {float(gn):.1e} [{rec['t']:.0f}s]", flush=True)
         (out / "log.json").write_text(json.dumps(log))
         torch.save(ctrl.state_dict(), out / "ctrl.pt")
@@ -154,7 +161,7 @@ for it in range(a.iters + 1):
         if hasattr(ctrl, "describe"):
             rec["blend"] = ctrl.describe()
         log.append(rec)
-        print(f"it {it:4d} batch J {L.item():.4f} | H2 J {rec['h2_J']:.4f} (LQG {lqg['J_lqg']:.4f}, "
+        print(f"it {it:4d} [{mode[:4]}] batch J {L.item():.4f} | H2 J {rec['h2_J']:.4f} (LQG {lqg['J_lqg']:.4f}, "
               f"gap {100 * (rec['h2_J'] / lqg['J_lqg'] - 1):+.1f}%) abscissa {ab:+.3f} "
               f"a0 {a0:+.2f} a {np.round(av, 2).tolist()} tau/T0 {np.round(np.array(tv) / T0, 3).tolist()} "
               f"|g| {float(gn):.1e} [{rec['t']:.0f}s]"
