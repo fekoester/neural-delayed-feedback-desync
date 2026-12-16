@@ -30,6 +30,12 @@ J = N⟨R²⟩ + λ N⟨u²⟩ (time average in steady state).
    laws switched once by an amplitude estimate, comes within 0.6–0.8 % of the network on the
    transient and matches its floor (§5.7). The switch is a short "kick" at the start of the
    transient, then a single linear law.
+8. Unknown β (§5.8). No fixed delayed-feedback law stabilizes the incoherent state for β anywhere
+   in an interval wider than ≈ 1.2π (first-order theory: π). Over the full circle the best fixed
+   law is no better than open loop. An adaptive GRU trained on β ~ U[0, 2π) desynchronizes at every
+   β, but at a cost 3–5.5× the per-β optimum on the transient and 1.6–17× the LQG floor. At the floor it
+   does not track β continuously. It identifies the sign of the actuation (1 bit) and switches
+   between two robust laws, k ≈ 1.2∠74° and ≈ 0.95∠−89°.
 
 ---
 
@@ -487,6 +493,125 @@ So the neural network's advantage over linear delayed feedback is now accounted 
 switch.** Its large-amplitude branch is the full-state transient optimum of the OA problem, and
 its small-amplitude branch is (near) the LQG compensator.
 
+### 5.8 Unknown actuation phase: robust versus adaptive control
+
+The actuation phase β is unknown in practice (§6), so this section asks what a controller can
+achieve when β is drawn from U[0, 2π) and not revealed to it.
+
+**Theory: why no fixed law works.** Linearizing the OA equation at z = 0 with H = u e^{iβ} gives
+ż = p z + ½ u e^{iβ}, with p = μ + iω₀. The plant from u to X = Re z is
+
+  G_β(s) = ¼ [e^{iβ}/(s − p) + e^{−iβ}/(s − p̄)] = ½ [cos β (s − μ) − ω₀ sin β] / [(s − μ)² + ω₀²],
+
+and **G_{β+π} = −G_β**. Close the loop with u = k(s)X and write the eigenvalue as λ = p + δ. To
+first order in the feedback (|δ| ≪ ω₀) the non-resonant term drops out:
+
+  δ = ¼ k(p) e^{iβ},  so the loop is stable  ⇔  |k| cos(arg k(iω₀) + β) < −4μ.
+
+A fixed law therefore stabilizes an *arc* of β, centered at π − arg k, of width
+2 arccos(4μ/|k|) < π. Any interval of width ≥ π contains a pair β, β + π, i.e. both G and −G. To
+first order no fixed law can stabilize both. Beyond first order the arc can be stretched a
+little (δ shifts the frequency at which k is sampled).
+
+**Numerics** (`scripts/robust_lti.py`, `runs/robust_lti*.json`). The table gives the minimax
+over 4-delay laws of the worst-case abscissa max_β α(k, β) on β-intervals of width W, centre
+optimized, using Nelder–Mead with 16–24 restarts. Feasibility at W implies feasibility at every
+smaller W, so the table reports the monotone envelope; at W = 1.05π a single run got stuck at
++0.0005. Where α* < 0, it also reports the β-averaged H₂ cost of the best robust law.
+
+| W / π | 0.25 | 0.5 | 0.75 | 1.0 | 1.1 | 1.15 | 1.2 | 1.25 | 1.5 | ≥ 1.75 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| α* | −1.07 | −0.52 | −0.34 | −0.14 | −0.086 | −0.056 | −0.002 | +0.001 | +0.027 | +0.050 = μ |
+| robust ⟨J⟩_β | 0.153 | 0.193 | 0.291 | 0.552 | 0.739 | 1.09 | – | – | – | – |
+
+The LQG floor is 0.13–0.25 at every β. **Robust stabilization by one fixed law ends at
+W_c ≈ 1.2π.** The price of robustness diverges as W → W_c. At W = π it is already ≈ 3× the β-averaged LQG floor (0.19). On the
+full circle the optimum is α* = μ, i.e. k → 0: the best fixed law is to do nothing.
+Adaptation is therefore *necessary*, not merely helpful.
+
+**Training** (`train_stationary.py --beta-range 0 2`, β stratified per trajectory, sync start,
+T = 200, B = 64). The controllers are:
+- a robust 4-delay linear law (`rob_lin`);
+- a robust static network (`rob_nd2`, 64-64, lr 3·10⁻³);
+- `controllers.AdaptiveGRU`. A 32-unit GRU sees tanh(5·taps), its own last output u(t − dt) (an
+  efference copy) and log ⟨taps²⟩. Every 5 steps it emits the gains of a 4-delay linear law,
+  u = 2 tanh(g(t)·f/2) with f = (X, X(t − τ₁), …, X(t − τ₄)).
+
+Training of the adaptive controller is fragile. Backpropagating through 10⁴ steps of a closed
+loop that is unstable at some β gives |∇| up to 10⁸–10¹⁰, and Adam at a fixed learning rate
+collapsed three runs out of four:
+- seed 0 never recovered;
+- seed 1's best snapshot is iteration 270, after which it collapsed;
+- the fine-tune collapsed after iteration 90.
+
+`scripts/select_ckpt.py` therefore scores every snapshot on a fixed β-stratified batch and keeps
+the best. A seed 2 at lr 10⁻³ trained stably but found a different, non-adaptive solution at the
+floor (below).
+
+**Evaluation** (N = 2000 Kuramoto, the same 32 sync starts per β, T = 300;
+`runs/adapt_summary.json`, fig 11). J_T = ⟨N R² + λ N u²⟩ over [0, 300]. The floor is ℓ over the
+last 100 time units:
+
+| β / π | 0 | 0.25 | 0.5 | 0.75 | 1 | 1.25 | 1.5 | 1.75 |
+|---|---|---|---|---|---|---|---|---|
+| J_T robust linear | 73 | 68 | 73 | **947** | **1587** | **1362** | 184 | 84 |
+| J_T robust static net | **1487** | **1323** | 71 | 62 | 64 | 68 | 166 | **657** |
+| J_T adaptive GRU (s1) | 32 | 33 | 24 | 19 | 23 | 24 | 17 | 28 |
+| J_T GRU fine-tuned (+ incoherent starts) | 31 | 33 | 22 | 18 | 22 | 22 | 16 | 23 |
+| J_T network trained at that β (knows β) | 5.6 | – | 5.9 | 5.9 | – | – | – | – |
+| t_hit (N R² < 10): GRU fine-tuned / known β | 16 / 2.9 | 20 | 14 / 2.7 | 10 / 2.9 | 10 | 16 | 11 | 17 |
+| floor: GRU fine-tuned | 2.57 | 0.73 | 0.37 | 0.58 | 1.76 | 0.64 | 0.46 | 1.00 |
+| floor: LQG bound | 0.147 | 0.231 | 0.225 | 0.142 | 0.147 | 0.231 | 0.225 | 0.142 |
+
+- Both fixed controllers fail on roughly half the circle: J_T ≈ 10³ means the network stays
+  synchronized. This matches the theory: each is a single law with an arc of width ≲ 1.2π.
+- The adaptive GRU desynchronizes at all 8 β. It is still far from the per-β optimum: the
+  transient costs 3–5.5× more (t_hit 10–20 versus 3), and the floor is 1.6–17× the LQG bound.
+  The transient gap is the price of identification. The uncontrolled dynamics do not depend on
+  β, so β can only be learned from the response to the controller's own actuation, and the
+  network spends ≈ 1–3 oscillation periods doing that.
+
+**Mechanism** (`scripts/probe_adaptive.py`). For a frozen internal state the GRU law is linear, so
+its transfer function at ω₀ is k_eff(t) = g₀ + Σⱼ gⱼ e^{−iω₀τⱼ}. At the floor (OA + noise, 16 β,
+16 replicates; fig 11c,d):
+
+| β / π | 0 | 0.25 | 0.5 | 0.75 | 0.875 | 1 | 1.25 | 1.5 | 1.75 | 1.875 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| k_eff, fine-tuned | 0.16∠−55° | 1.14∠74° | 1.22∠74° | 1.15∠73° | 0.50∠61° | 0.51∠−84° | 0.88∠−85° | 0.97∠−89° | 0.81∠−89° | 0.61∠−98° |
+| k_LQG | 3.00∠173° | 1.62∠141° | 2.11∠94° | 4.85∠21° | 4.64∠−1° | 3.00∠−7° | 1.62∠−39° | 2.11∠−86° | 4.85∠−159° | 4.64∠179° |
+
+- **The GRU does not rotate its gain with β.** The LQG compensator needs arg k ≈ π − β, a full
+  turn as β goes round. The GRU uses two nearly antipodal gains: k₊ ≈ 1.2∠74° on
+  β ∈ [0.125π, 0.875π] and k₋ ≈ 0.9∠−89° on [π, 1.875π]. **Adaptation is a 1-bit decision,
+  the sign of the actuation**, and each branch is a robust law for half the circle. This is
+  exactly the structure the robust-LTI result allows: two arcs of width ≲ 1.2π cover the circle.
+- The first-order criterion explains the floor profile. The margin −|k| cos(arg k + β) − 4μ is
+  largest at β = π − 74° = 0.59π for k₊ and at β = 1.49π for k₋, where the floor minima are
+  (0.37 at 0.5π, 0.46 at 1.5π). It vanishes near the branch boundaries β ≈ 0 and β ≈ π, where
+  the floor is worst (2.6 and 1.8): there the GRU's |k| shrinks and the state is held down by
+  intermittent kicks rather than by linear stability. Exactly at the boundary the optimal
+  (LQG) gain is real (arg k_LQG ≈ 0 or π), which is the direction neither branch has.
+- **Re-identification works.** When β jumps by π at t = 100 without a reset, k_eff flips branch
+  within ≈ 5–10 time units, at the cost of a burst to N R² ≈ 3–4, and the floor recovers (fig 11e).
+  Jumps by π/2 behave the same way when they cross a branch boundary.
+- Fine-tuning with alternating incoherent starts sharpened the branches (|k₊| 1.1 → 1.2,
+  |k₋| 0.7 → 0.95). It cut the worst floors from 5.5 to 2.4 (OA probe), and J_T by 4–16 % at 7 of 8 β (unchanged at 0.25π).
+- Seed 2 (lr 10⁻³) desynchronizes equally well from synchrony (J_T 21–32) but uses one small
+  gain, ≈ 0.1∠(125°–170°), at the floor for every β. That gain does not stabilize to first order, and
+  the floor (1.1–4.0) is held by bursts. It is a second, non-adaptive local optimum.
+
+**What this means.**
+1. *Adaptation to an unknown actuation phase is necessary* (no fixed law covers more than
+   ≈ 1.2π) *and learnable*: one recurrent controller desynchronizes at every β, and re-adapts when β jumps.
+2. *It is far from optimal.* The learned adaptation is coarse: a sign bit and two robust laws,
+   not β-tracking. The gap to "known β" is 3–5.5× on the transient and 1.6–17× on the floor.
+3. The natural next baseline is a designed certainty-equivalence controller: estimate β̂ online
+   from the correlation of u with the response of X (the only β-dependence is
+   ½ u e^{iβ}), then apply k_LQG(β̂) and the transient law rotated by −β̂. The GRU should be
+   compared with that, not only with fixed laws.
+4. Training needs truncated BPTT or gradient-outlier skipping, plus a learning-rate schedule. The
+   simulator already supports `tbptt`.
+
 ## 6. Consequences for the project
 
 - In the steady-state regime the learning problem has a known answer. The neural
@@ -504,7 +629,10 @@ its small-amplitude branch is (near) the LQG compensator.
   are the two optimal laws", not "neural beats linear".
 - The remaining open direction where learning should matter qualitatively is robustness /
   adaptation to unknown or drifting β (and Δ, ω₀). A controller trained at one β is linearly
-  unstable at another (§5.2).
+  unstable at another (§5.2). §5.8 shows that adaptation is necessary: no fixed law covers more
+  than ≈ 1.2π of β. A GRU learns a coarse version of it (identify the sign, then use one of two
+  robust laws) and desynchronizes at every β, at 3–5.5× the known-β cost. Closing that gap, and
+  comparing with a designed estimator-based adaptive controller, is the open problem.
 - β is physically the phase between the recorded quadrature and the effective
   stimulation quadrature (phase-response-curve phase relative to the LFP). It is
   unknown in practice, and §2 shows the attainable floor varies by ×2 with β.
