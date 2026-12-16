@@ -36,6 +36,12 @@ J = N⟨R²⟩ + λ N⟨u²⟩ (time average in steady state).
    β, but at a cost 3–5.5× the per-β optimum on the transient and 1.6–17× the LQG floor. At the floor it
    does not track β continuously. It identifies the sign of the actuation (1 bit) and switches
    between two robust laws, k ≈ 1.2∠74° and ≈ 0.95∠−89°.
+9. A designed adaptive controller (§5.9) closes that gap. It uses a bank of 32 EKFs on the OA model,
+   one per β hypothesis, with Bayesian weights and certainty-equivalence control u = κ(ẑ e^{−iβ̂}).
+   With β unknown it reaches J_T 5.9–6.6 against 5.4–6.0 for the oracle (A within 4–19 %,
+   typically 8 %), and its floor is 1.1–1.4× LQG. Identification from synchrony takes ≈ 0.1 time
+   units, because the Fisher information N u²/4Δ is ~10⁴ per time unit there. The GRU's 3–5.5× gap is
+   a learning failure, not the price of adaptation.
 
 ---
 
@@ -573,7 +579,7 @@ last 100 time units:
 
 **Mechanism** (`scripts/probe_adaptive.py`). For a frozen internal state the GRU law is linear, so
 its transfer function at ω₀ is k_eff(t) = g₀ + Σⱼ gⱼ e^{−iω₀τⱼ}. At the floor (OA + noise, 16 β,
-16 replicates; fig 11c,d):
+16 replicates; fig 11d; fig 11c shows the Kuramoto-evaluation floors):
 
 | β / π | 0 | 0.25 | 0.5 | 0.75 | 0.875 | 1 | 1.25 | 1.5 | 1.75 | 1.875 |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -606,11 +612,119 @@ its transfer function at ω₀ is k_eff(t) = g₀ + Σⱼ gⱼ e^{−iω₀τⱼ
 2. *It is far from optimal.* The learned adaptation is coarse: a sign bit and two robust laws,
    not β-tracking. The gap to "known β" is 3–5.5× on the transient and 1.6–17× on the floor.
 3. The natural next baseline is a designed certainty-equivalence controller: estimate β̂ online
-   from the correlation of u with the response of X (the only β-dependence is
-   ½ u e^{iβ}), then apply k_LQG(β̂) and the transient law rotated by −β̂. The GRU should be
-   compared with that, not only with fixed laws.
+   from the response of X to u (the only β-dependence is ½ u e^{iβ}), then apply the optimal law
+   rotated by −β̂. §5.9 builds it: it comes within ≈ 8 % of known-β performance, so the GRU's gap is
+   a learning failure rather than the price of adaptation.
 4. Training needs truncated BPTT or gradient-outlier skipping, plus a learning-rate schedule. The
    simulator already supports `tbptt`.
+
+### 5.9 A designed adaptive baseline: EKF bank plus certainty equivalence
+
+§5.8 leaves open whether the GRU's 3–5.5× gap is the price of not knowing β or a training
+failure. A model-based adaptive controller answers this. It knows the model structure
+(ω₀, Δ, K, N); only β is unknown. Code: `desync/controllers.py::CertaintyEquivalence`, tests in
+`tests/test_certainty_equivalence.py`, evaluation with `scripts/eval_transient.py --ce`.
+
+**Rotation covariance.** Put w = z e^{−iβ}. The OA drift becomes
+
+  ẇ = (−Δ + iω₀ + K/2) w − (K/2)|w|² w + ½ u (1 − w²),
+
+the β = 0 plant. So every full-state law for β = 0, u = κ(w), gives the corresponding optimal law
+at any β as u = κ(z e^{−iβ}). β enters only through the coordinates, and output feedback is
+β-dependent only because X = Re z = Re(w e^{iβ}) observes a β-dependent quadrature of w. This is
+why J_LQG(β) varies by ×2 while the full-state transient bound A* = 1619 does not.
+
+**Estimator.** Use a bank of M = 32 extended Kalman filters, one per hypothesis β_m = 2πm/M. Each
+runs the exact OA drift f_m(z, u) with process noise Q = q·(Δ/N)·I (OANoise has intensity Δ/N
+per real component) and measurement y = X = Re z (r = 10⁻⁸, a regularizer only).
+
+- Prediction: a Heun mean step, then P ← Φ P Φᵀ + Q dt, where Φ = I + dt·∂f_m/∂(Re z, Im z).
+  With A₁ = a − K|z|² − u e^{−iβ_m} z and A₂ = −(K/2) z², the Jacobian is
+  [[Re(A₁+A₂), −Im(A₁−A₂)], [Im(A₁+A₂), Re(A₁−A₂)]].
+- Update: innovation e_m = X − Re ẑ_m, with S_m = P_xx + r.
+- Posterior over hypotheses: log w_m += −½(e_m²/S_m + log S_m), normalize, then hazard mixing
+  w ← (1 − h) w + h/M. This is a Markov prior on β, which keeps every hypothesis alive so that β
+  jumps are re-identified.
+- Initialization from the quarter-period tap: ẑ = X(t) + i X(t − π/2ω₀), which is exact for a
+  pure rotation at ω₀, with P_yy = 10⁻².
+
+**Control (certainty equivalence).** With m* = argmax w and ŵ = ẑ_{m*} e^{−iβ_{m*}}:
+
+  u = −2 tanh(½ k(|ẑ|)·(Re ŵ, Im ŵ)),  k = s k_tr + (1 − s) k_LQR,  s = σ((ln|ẑ| − ln r_sw)/0.3),
+
+where k_tr = (5.22, 3.82) is the best saturated linear transient law (`runs/oa_transient_bound.json`),
+k_LQR = (4.32, 1.96) is the β = 0 LQR gain (λ = 0.1), and r_sw = 0.1. With the EKF estimate the
+small-amplitude branch is the LQG compensator (separation). The **oracle** is the same controller
+with the bank reduced to the true β (M = 1).
+
+**Tuning (Kuramoto, β = π/2, 8 starts, T = 150; oracle A = 1748).** The hazard (10⁻³ to 10⁻⁵ per
+step) barely matters, so h = 10⁻³ was kept. The process-noise multiplier q trades transient
+against floor:
+
+| q | 0.3 | 1 | 3 | 10 | 100 | 1000 |
+|---|---|---|---|---|---|---|
+| A | 2045 | 1816 | 1843 | 1959 | 2153 | 2425 |
+| floor N⟨R²⟩ | 0.44 | 0.19 | 0.18 | 0.17 | – | – |
+
+q = 1 was used. At q < 1 the filter trusts the OA model more than the finite-N network warrants.
+
+**Results** (N = 2000 Kuramoto, the same 32 sync starts as §5.8, T = 300, λ = 0.1; fig 11b,c):
+
+| β / π | 0 | 0.25 | 0.5 | 0.75 | 1 | 1.25 | 1.5 | 1.75 |
+|---|---|---|---|---|---|---|---|---|
+| J_T CE (β unknown) | 5.90 | 5.87 | 6.35 | 6.55 | 6.04 | 6.36 | 6.34 | 6.32 |
+| J_T CE oracle (β known) | 5.64 | 5.35 | 5.83 | 6.00 | 5.64 | 5.35 | 5.83 | 6.00 |
+| J_T network trained at that β | 5.62 | – | 5.86 | 5.95 | – | – | – | – |
+| J_T GRU fine-tuned | 31.1 | 33.1 | 22.2 | 17.6 | 22.0 | 21.9 | 15.5 | 23.1 |
+| A CE / oracle (paired) − 1 | +4.4 ± 1.2 % | +9.5 ± 2.6 % | +8.1 ± 2.0 % | +8.5 ± 2.0 % | +7.0 ± 1.1 % | +19 ± 5 % | +8.0 ± 1.7 % | +4.5 ± 1.2 % |
+| t_hit CE / oracle | 2.9 / 2.8 | 3.0 / 2.8 | 2.9 / 2.7 | 2.9 / 2.8 | 2.9 / 2.8 | 3.1 / 2.8 | 2.9 / 2.7 | 2.8 / 2.8 |
+| floor CE | 0.170 | 0.262 | 0.294 | 0.196 | 0.168 | 0.263 | 0.290 | 0.195 |
+| floor CE oracle | 0.153 | 0.234 | 0.223 | 0.143 | 0.153 | 0.234 | 0.223 | 0.143 |
+| floor LQG bound | 0.147 | 0.231 | 0.225 | 0.142 | 0.147 | 0.231 | 0.225 | 0.142 |
+| β̂ error at T, median / 90 % | 0° / 11° | 11 / 23 | 11 / 34 | 11 / 55 | 0 / 11 | 11 / 23 | 11 / 34 | 22 / 45 |
+
+(The grid spacing is 11.25°.)
+
+- **With β unknown, the designed controller is within 4–19 % of its oracle on A** (typically
+  7–9 %). It is within 3–10 % of the networks trained at a known β, and it beats the adaptive GRU
+  by 2.4–5.6× on J_T. t_hit is unchanged (≈ 2.9 versus 2.8). The oracle itself reproduces the
+  known-β networks (A 1646 / 1681 / 1758 versus 1638 / 1685 / 1740) and the LQG floor (within 4 %).
+- **Identification from synchrony is almost free.** On the OA surrogate β̂ is within 20° after a
+  median of 0.12 time units (max 0.56), with a mean error of 9.7° at t = 0.5. That is ≪ one
+  oscillation period, against the GRU's 1–3 periods.
+- **β jumps** (OA, β → β + π at t = 100, no reset): the bank re-identifies in a median of 3–13 time
+  units. The burst peaks at N R² ≈ 0.5–1.5 (GRU: 2.7–4), and the floor afterwards is 0.18–0.25,
+  the LQG level.
+- **The floor gap (1.1–1.4× the oracle) is a dual-control effect.** The Fisher information about β
+  per unit time is set by the controller's own actuation. Here ∂_β ż = (i/2) u (e^{iβ} + e^{−iβ} z²)
+  ≈ (i/2) u e^{iβ} at small |z|, and the noise intensity is Δ/N per component, so
+
+    I_β ≈ (u²/4) / (Δ/N) = N u² / (4Δ).
+
+  - From synchrony, u ≈ ±2 saturated gives I_β ≈ 4·10⁴ per time unit. Lock is then limited by
+    the filter transient, not by information.
+  - At the floor, N⟨u²⟩ ≈ 0.34–0.73 (measured), so I_β ≈ 2–4 per time unit. The hazard-mixed
+    posterior remembers about 1/(h/dt) ≈ 20 time units, so σ_β ≈ (I_β·20)^{−1/2} ≈ 0.1–0.15 rad
+    ≈ 6–9°. That is about one grid cell, matching the measured median error and its tail.
+  - The controller works so well at the floor that it stops exciting the parameter it needs.
+    This is the classic dual-control trade-off, and it costs 10–40 % of floor. The cost is small
+    in J_T because the floor is ≈ 1/30 of the transient.
+
+**What this means.**
+1. With the model structure known, **unknown β is essentially a solved problem**. Rotation
+   covariance reduces it to identifying one angle, and synchrony makes that angle observable
+   within a fraction of a period (SNR ∝ N R²). The remaining cost is ≈ 8 % on the transient and
+   ≈ 20 % on the floor.
+2. The GRU's 3–5.5× gap is therefore **not a fundamental price of adaptation**. It is a learning
+   failure. BPTT through a stiff, chaotic closed loop found a 1-bit sign-identification policy
+   with two robust laws (§5.8), not the continuous β-tracking policy that exists and is
+   near-optimal.
+3. The fair benchmark for learned adaptive control is this CE controller. A learned controller
+   should matter where the CE controller's assumptions break: unknown or drifting Δ, ω₀, K, or N;
+   non-Lorentzian frequency distributions where the OA reduction fails; or partial observation
+   with filtering (LFP-like) measurement. That is where to look for a qualitative advantage. An
+   imitation or distillation route (train the GRU on CE trajectories, then fine-tune) is the
+   obvious way to repair the GRU's optimization.
 
 ## 6. Consequences for the project
 
@@ -631,8 +745,11 @@ its transfer function at ω₀ is k_eff(t) = g₀ + Σⱼ gⱼ e^{−iω₀τⱼ
   adaptation to unknown or drifting β (and Δ, ω₀). A controller trained at one β is linearly
   unstable at another (§5.2). §5.8 shows that adaptation is necessary: no fixed law covers more
   than ≈ 1.2π of β. A GRU learns a coarse version of it (identify the sign, then use one of two
-  robust laws) and desynchronizes at every β, at 3–5.5× the known-β cost. Closing that gap, and
-  comparing with a designed estimator-based adaptive controller, is the open problem.
+  robust laws) and desynchronizes at every β, at 3–5.5× the known-β cost. A designed EKF-bank
+  certainty-equivalence controller (§5.9) gets within ≈ 8 % of known-β with the model structure
+  known. So unknown β alone is not where learning wins. The case for learning is model uncertainty
+  beyond β (Δ, ω₀, K, non-Lorentzian g(ω), filtered or partial observation), with the CE
+  controller as the baseline to beat.
 - β is physically the phase between the recorded quadrature and the effective
   stimulation quadrature (phase-response-curve phase relative to the LFP). It is
   unknown in practice, and §2 shows the attainable floor varies by ×2 with β.

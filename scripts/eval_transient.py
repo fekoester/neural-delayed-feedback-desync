@@ -47,6 +47,13 @@ ap.add_argument("--dfsched-theory", nargs=2, type=float, action="append", defaul
 ap.add_argument("--q-delay", type=float, default=math.pi / 2, help="quadrature tap of DFScheduled")
 ap.add_argument("--t-split", type=float, default=5.0, help="A is also split into [0, t_split) and [t_split, T)")
 ap.add_argument("--quantiles", action="store_true", help="quantile frequency grid instead of i.i.d.")
+ap.add_argument("--ce", action="store_true",
+                help="add the designed adaptive baseline controllers.CertaintyEquivalence (EKF bank over beta + "
+                     "certainty-equivalence control) and its oracle (true beta)")
+ap.add_argument("--ce-M", type=int, default=32)
+ap.add_argument("--ce-q", type=float, nargs="*", default=[10.0], help="process-noise multipliers")
+ap.add_argument("--ce-rsw", type=float, default=0.1)
+ap.add_argument("--ce-hazard", type=float, nargs="*", default=[1e-3], help="per-step model-switch probability")
 ap.add_argument("--device", default="cpu")
 ap.add_argument("--out", required=True)
 a = ap.parse_args()
@@ -170,6 +177,17 @@ for theta, width in a.dfsched_theory:
     out["results"].append(summarize(f"dfs[theory|{theta:g}|{width:g}|d={a.q_delay:.2f}]", *run(c), kind="dfsched_theory",
                                     theta=theta, width=width, n_small=[n_small.real, n_small.imag],
                                     n_large=[n_large.real, n_large.imag]))
+for q in (a.ce_q if a.ce else []):
+    S = a.n_states
+    kw = dict(dt=0.02, N=a.N, q_mult=q, r_sw=a.ce_rsw)
+    c = C.CertaintyEquivalence(betas=torch.full((S, 1), beta, dtype=DT), **kw)
+    out["results"].append(summarize(f"CE oracle q{q:g}", *run(c), kind="ce_oracle", q_mult=q, r_sw=a.ce_rsw))
+    for h in a.ce_hazard:
+        c = C.CertaintyEquivalence(M=a.ce_M, hazard=h, **kw)
+        res = summarize(f"CE M{a.ce_M} q{q:g} h{h:g}", *run(c), kind="ce", M=a.ce_M, q_mult=q, r_sw=a.ce_rsw, hazard=h)
+        err = torch.angle(torch.polar(torch.ones_like(c.beta_hat), c.beta_hat - beta)).abs() * 180 / math.pi
+        res["beta_hat_err_deg_end"] = err.tolist()
+        out["results"].append(res)
 if a.h2_json:
     lin = [L for L in json.loads(Path(a.h2_json).read_text())
            if L.get("feasible", True) and abs(L["beta"] - beta) < 1e-6 and abs(L["lam"] - a.lam) < 1e-9

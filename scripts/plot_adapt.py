@@ -18,7 +18,8 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 S = json.loads((ROOT / "runs/adapt_summary.json").read_text())
-C = ["#2a6fdb", "#e8743b", "#19a979", "#945ecf", "#ed4a7b", "#13a4b4", "#525df4", "#bf399e"]
+C = ["#2a6fdb", "#e8743b", "#19a979", "#945ecf", "#ed4a7b", "#525df4", "#6b7280", "#bf399e"]
+LS = {"ce_oracle": "--"}
 INK, MUTED, GRID = "#1f2328", "#6b7280", "#e5e7eb"
 plt.rcParams.update({"font.size": 9, "axes.edgecolor": MUTED, "axes.labelcolor": INK, "xtick.color": MUTED,
                      "ytick.color": MUTED, "axes.spines.top": False, "axes.spines.right": False,
@@ -51,7 +52,8 @@ names = S["names"]
 keys = sorted(S["eval"], key=float)  # beta / pi as strings
 for i, (n, lab) in enumerate(names):
     ks = [k for k in keys if n in S["eval"][k]]
-    ax.plot([float(k) for k in ks], [S["eval"][k][n]["J_T"] for k in ks], "o-", color=C[i], lw=2, ms=5, label=lab)
+    ax.plot([float(k) for k in ks], [S["eval"][k][n]["J_T"] for k in ks], "o", ls=LS.get(n, "-"), color=C[i], lw=2,
+            ms=5, label=lab)
 ks = [k for k in keys if "trans" in S["eval"][k]]
 if ks:
     ax.plot([float(k) for k in ks], [S["eval"][k]["trans"]["J_T"] for k in ks], "*", color=INK, ms=11,
@@ -60,22 +62,28 @@ ax.set_yscale("log")
 ax.set_xlabel("β / π")
 ax.set_ylabel("J_T = ⟨N R² + λ N u²⟩ over [0, 300]")
 ax.set_title("(b) cost from synchrony, N = 2000 Kuramoto, β unknown to the controller", loc="left", fontsize=10)
-ax.set_ylim(0.8, 3e3)
-ax.legend(frameon=False, fontsize=7, ncol=2, loc="lower right")
+ax.set_ylim(2, 2e5)
+ax.legend(frameon=False, fontsize=6.5, ncol=3, loc="upper right", handlelength=1.3, columnspacing=0.8, borderaxespad=0.2)
 
-# (c) floor vs beta
+# (c) floor vs beta: same Kuramoto evaluation as (b)
 ax = fig.add_subplot(gs[1, 0])
-for i, (run, lab) in enumerate(S["probe_names"]):
-    g = S["probe"][run]["grid"]
-    ax.plot([x[0] for x in g], [x[3] for x in g], "o-", color=C[2 + i], lw=1.8, ms=4, label=lab)
+for i, (n, lab) in enumerate(S["names"]):
+    if n in ("rob_lin", "rob_nd2", "adapt_gru_s2"):
+        continue
+    ks = [k for k in keys if n in S["eval"][k]]
+    short = {"adapt_gru_s1": "GRU sync-trained", "adapt_gru_ft_s1": "GRU fine-tuned", "ce": "EKF bank + CE (β unknown)",
+             "ce_oracle": "EKF + CE, β known"}
+    ax.plot([float(k) for k in ks], [S["eval"][k][n]["floor_J"] for k in ks], "o", ls=LS.get(n, "-"), color=C[i],
+            lw=1.8, ms=4, label=short.get(n, lab))
 g = S["probe"][S["probe_names"][0][0]]["grid"]
 ax.plot([x[0] for x in g], S["probe"][S["probe_names"][0][0]]["J_lqg"], "-", color=INK, lw=1.5,
         label="LQG bound (β known)")
 ax.set_yscale("log")
 ax.set_xlabel("β / π")
-ax.set_ylabel("floor  N⟨R² + λ u²⟩")
-ax.set_title("(c) steady-state floor (OA + noise)", loc="left", fontsize=10)
-ax.legend(frameon=False, fontsize=7)
+ax.set_ylabel("floor  N⟨R² + λ u²⟩, last 100 time units")
+ax.set_title("(c) steady-state floor", loc="left", fontsize=10)
+ax.set_ylim(0.1, 200)
+ax.legend(frameon=False, fontsize=6, loc="upper right", ncol=2, handlelength=1.2, columnspacing=0.6, borderaxespad=0.2)
 
 # (d) phase of k_eff at the floor vs beta, over the first-order stability band
 ax = fig.add_subplot(gs[1, 1])

@@ -412,3 +412,115 @@ class AdaptiveGRU(Controller):
         u = self.u_max * torch.tanh((self.g * f).sum(-1) / self.u_max)
         self.u_prev = u
         return u.to(x_now.dtype)
+
+
+class CertaintyEquivalence(Controller):
+    r"""Designed adaptive baseline for unknown actuation phase beta: a Bayesian bank of
+    extended Kalman filters (multiple-model adaptive estimation) + certainty-equivalence control.
+
+    Model m has a fixed beta_m = 2 pi m / M (or the given `betas`) and runs an EKF on v = (Re z, Im z)
+    with the exact OA drift
+        dz/dt = (-Delta + i w0 + K/2) z - (K/2)|z|^2 z + (1/2)(u e^{i beta_m} - u e^{-i beta_m} z^2) + noise,
+    process noise Delta/N per component and unit time (x q_mult), measurement X = Re z (variance r_meas).
+    Model weights follow Bayes' rule on the innovations e_m with variance S_m,
+        log w_m += -(e_m^2 / S_m + log S_m) / 2,
+    with a hazard rate (w <- (1 - h) w + h / M per step) so that a jump of beta is re-identified.
+
+    Control uses the maximum-a-posteriori model: w = z_hat e^{-i beta_hat} is the state in the beta = 0
+    frame, and u = -u_max tanh(k(|z_hat|) . (Re w, Im w) / u_max), where k blends from the LQR gain
+    (small |z|, exactly LQG at the floor when beta is right) to the best saturated full-state transient
+    law (large |z|) through sigma((ln|z_hat| - ln r_sw) / s_sw).
+
+    The filter is initialized from the measurement and the quarter-period tap: for the (uncontrolled,
+    synchronized) history Im z(t) = X(t - pi/(2 w0)).
+    """
+
+    def __init__(self, M=32, betas=None, dt=0.02, w0=1.0, Delta=0.05, K=0.2, N=2000, k_tr=(5.217, 3.820),
+                 k_lqr=(4.324, 1.959), r_sw=0.1, s_sw=0.3, u_max=2.0, q_mult=10.0, r_meas=1e-8, hazard=1e-3,
+                 P_y0=1e-2):
+        super().__init__()
+        b = torch.as_tensor(betas if betas is not None else 2 * math.pi * torch.arange(M) / M, dtype=torch.float64)
+        self.register_buffer("betas", b.reshape(-1) if b.dim() <= 1 else b)  # (M,) or (B, M)
+        self.dt, self.w0, self.Delta, self.K, self.N = dt, w0, Delta, K, N
+        self.k_tr, self.k_lqr = torch.tensor(k_tr, dtype=torch.float64), torch.tensor(k_lqr, dtype=torch.float64)
+        self.r_sw, self.s_sw, self.u_max = r_sw, s_sw, u_max
+        self.q = q_mult * Delta / N
+        self.r_meas, self.hazard, self.P_y0 = r_meas, hazard, P_y0
+        self.quarter = math.pi / (2 * w0)
+        self.max_delay = self.quarter
+        self.z = None
+
+    def delays(self):
+        return torch.tensor([self.quarter], dtype=torch.float64)
+
+    def reset(self, batch, generator=None, dtype=None, device="cpu"):
+        self.z, self.t_prev = None, None
+        self.trace = []
+
+    def _beta(self, B):
+        return self.betas.expand(B, -1) if self.betas.dim() == 1 else self.betas
+
+    def _drift(self, z, u, eib):
+        a = complex(-self.Delta, self.w0) + self.K / 2
+        return a * z - (self.K / 2) * (z * z.conj()) * z + 0.5 * u * (eib - eib.conj() * z * z)
+
+    def forward(self, x_now, x_del, t):
+        X = x_now.real.to(torch.float64)
+        B = X.shape[0]
+        beta = self._beta(B).to(X.device)
+        M = beta.shape[1]
+        eib = torch.polar(torch.ones_like(beta), beta)
+        if self.z is None:  # initialize every model at the same state
+            y0 = x_del[:, 0].real.to(torch.float64)
+            self.z = torch.complex(X, y0).unsqueeze(1).expand(B, M).clone()
+            self.Pxx = torch.full((B, M), self.r_meas, dtype=torch.float64, device=X.device)
+            self.Pxy = torch.zeros(B, M, dtype=torch.float64, device=X.device)
+            self.Pyy = torch.full((B, M), self.P_y0, dtype=torch.float64, device=X.device)
+            self.logw = torch.full((B, M), -math.log(M), dtype=torch.float64, device=X.device)
+        else:
+            if abs((t - self.t_prev) - self.dt) > 1e-6:
+                raise ValueError(f"CertaintyEquivalence built for dt = {self.dt}, got {t - self.t_prev}")
+            dt, z, u = self.dt, self.z, self.u_prev.unsqueeze(1)
+            # mean: Heun step of the OA drift; covariance: Phi P Phi^T + q dt I with Phi = I + dt J(z)
+            f0 = self._drift(z, u, eib)
+            z1 = z + dt * f0
+            zn = z + 0.5 * dt * (f0 + self._drift(z1, u, eib))
+            A1 = complex(-self.Delta, self.w0) + self.K / 2 - self.K * (z * z.conj()) - u * eib.conj() * z
+            A2 = -(self.K / 2) * z * z
+            Jxx, Jxy = (A1 + A2).real, -(A1 - A2).imag
+            Jyx, Jyy = (A1 + A2).imag, (A1 - A2).real
+            a11, a12, a21, a22 = 1 + dt * Jxx, dt * Jxy, dt * Jyx, 1 + dt * Jyy
+            Pxx, Pxy, Pyy = self.Pxx, self.Pxy, self.Pyy
+            # P' = Phi P Phi^T
+            t11 = a11 * Pxx + a12 * Pxy
+            t12 = a11 * Pxy + a12 * Pyy
+            t21 = a21 * Pxx + a22 * Pxy
+            t22 = a21 * Pxy + a22 * Pyy
+            self.Pxx = t11 * a11 + t12 * a12 + self.q * dt
+            self.Pxy = t11 * a21 + t12 * a22
+            self.Pyy = t21 * a21 + t22 * a22 + self.q * dt
+            self.z = zn
+        # measurement update with X
+        e = X.unsqueeze(1) - self.z.real
+        S = self.Pxx + self.r_meas
+        Kx, Ky = self.Pxx / S, self.Pxy / S
+        self.z = self.z + torch.complex(Kx * e, Ky * e)
+        Pxx, Pxy, Pyy = self.Pxx, self.Pxy, self.Pyy
+        self.Pxx, self.Pxy, self.Pyy = Pxx - Kx * Pxx, Pxy - Kx * Pxy, Pyy - Ky * Pxy
+        lw = self.logw - 0.5 * (e * e / S + torch.log(S))
+        w = torch.softmax(lw, dim=1)
+        w = (1 - self.hazard) * w + self.hazard / M
+        self.logw = torch.log(w)
+        # certainty-equivalence control on the MAP model
+        m = self.logw.argmax(1, keepdim=True)
+        zh = self.z.gather(1, m)[:, 0]
+        bh = beta.gather(1, m)[:, 0]
+        wz = zh * torch.polar(torch.ones_like(bh), -bh)
+        r = zh.abs().clamp_min(1e-12)
+        s = torch.sigmoid((torch.log(r) - math.log(self.r_sw)) / self.s_sw).unsqueeze(1)
+        k = s * self.k_tr.to(X.device) + (1 - s) * self.k_lqr.to(X.device)
+        ul = -(k[:, 0] * wz.real + k[:, 1] * wz.imag)
+        u = self.u_max * torch.tanh(ul / self.u_max)
+        self.u_prev, self.t_prev = u, t
+        self.beta_hat, self.w_map = bh, w.gather(1, m)[:, 0]
+        return u.to(x_now.dtype)
