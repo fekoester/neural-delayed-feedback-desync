@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
+
 import torch
 from torch import nn
 
@@ -437,12 +439,27 @@ class CertaintyEquivalence(Controller):
 
     def __init__(self, M=32, betas=None, dt=0.02, w0=1.0, Delta=0.05, K=0.2, N=2000, k_tr=(5.217, 3.820),
                  k_lqr=(4.324, 1.959), r_sw=0.1, s_sw=0.3, u_max=2.0, q_mult=10.0, r_meas=1e-8, hazard=1e-3,
-                 P_y0=1e-2):
+                 P_y0=1e-2, w0_grid=None, lam=0.1):
         super().__init__()
         b = torch.as_tensor(betas if betas is not None else 2 * math.pi * torch.arange(M) / M, dtype=torch.float64)
-        self.register_buffer("betas", b.reshape(-1) if b.dim() <= 1 else b)  # (M,) or (B, M)
+        b = b.reshape(-1) if b.dim() <= 1 else b  # (M,) or (B, M)
         self.dt, self.w0, self.Delta, self.K, self.N = dt, w0, Delta, K, N
         self.k_tr, self.k_lqr = torch.tensor(k_tr, dtype=torch.float64), torch.tensor(k_lqr, dtype=torch.float64)
+        if w0_grid is not None:
+            # joint (beta, w0) bank: every beta hypothesis paired with every w0 hypothesis; the small-amplitude
+            # gain of each model is the LQR gain of its own linearization (mu = K/2 - Delta, w0_m)
+            from scipy.linalg import solve_continuous_are
+            wg = torch.as_tensor(w0_grid, dtype=torch.float64).reshape(-1)
+            Mb, Mw = b.shape[-1], len(wg)
+            b = b.repeat_interleave(Mw, dim=-1)
+            self.register_buffer("w0m", wg.repeat(Mb))
+            mu, Bm = K / 2 - Delta, 0.5 * np.array([[1.0], [0.0]])
+            kl = [(Bm.T @ solve_continuous_are(np.array([[mu, -w], [w, mu]]), Bm, np.eye(2), np.array([[lam]]))
+                   / lam).ravel() for w in wg.tolist()]
+            self.register_buffer("klq_m", torch.tensor(np.array(kl)).repeat(Mb, 1))  # (M, 2)
+        else:
+            self.w0m, self.klq_m = None, None
+        self.register_buffer("betas", b)
         self.r_sw, self.s_sw, self.u_max = r_sw, s_sw, u_max
         self.q = q_mult * Delta / N
         self.r_meas, self.hazard, self.P_y0 = r_meas, hazard, P_y0
@@ -460,8 +477,13 @@ class CertaintyEquivalence(Controller):
     def _beta(self, B):
         return self.betas.expand(B, -1) if self.betas.dim() == 1 else self.betas
 
+    def _a(self, dev):
+        if self.w0m is None:
+            return complex(-self.Delta + self.K / 2, self.w0)
+        return torch.complex(torch.full_like(self.w0m, -self.Delta + self.K / 2), self.w0m).to(dev)
+
     def _drift(self, z, u, eib):
-        a = complex(-self.Delta, self.w0) + self.K / 2
+        a = self._a(z.device)
         return a * z - (self.K / 2) * (z * z.conj()) * z + 0.5 * u * (eib - eib.conj() * z * z)
 
     def forward(self, x_now, x_del, t):
@@ -485,7 +507,7 @@ class CertaintyEquivalence(Controller):
             f0 = self._drift(z, u, eib)
             z1 = z + dt * f0
             zn = z + 0.5 * dt * (f0 + self._drift(z1, u, eib))
-            A1 = complex(-self.Delta, self.w0) + self.K / 2 - self.K * (z * z.conj()) - u * eib.conj() * z
+            A1 = self._a(z.device) - self.K * (z * z.conj()) - u * eib.conj() * z
             A2 = -(self.K / 2) * z * z
             Jxx, Jxy = (A1 + A2).real, -(A1 - A2).imag
             Jyx, Jyy = (A1 + A2).imag, (A1 - A2).real
@@ -518,9 +540,13 @@ class CertaintyEquivalence(Controller):
         wz = zh * torch.polar(torch.ones_like(bh), -bh)
         r = zh.abs().clamp_min(1e-12)
         s = torch.sigmoid((torch.log(r) - math.log(self.r_sw)) / self.s_sw).unsqueeze(1)
-        k = s * self.k_tr.to(X.device) + (1 - s) * self.k_lqr.to(X.device)
+        k_small = self.k_lqr.to(X.device) if self.klq_m is None else self.klq_m.to(X.device)[m[:, 0]]
+        k = s * self.k_tr.to(X.device) + (1 - s) * k_small
         ul = -(k[:, 0] * wz.real + k[:, 1] * wz.imag)
         u = self.u_max * torch.tanh(ul / self.u_max)
         self.u_prev, self.t_prev = u, t
         self.beta_hat, self.w_map = bh, w.gather(1, m)[:, 0]
+        if self.w0m is not None:
+            self.w0_hat = self.w0m.to(X.device)[m[:, 0]]
         return u.to(x_now.dtype)
+

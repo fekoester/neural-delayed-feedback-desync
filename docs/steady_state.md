@@ -42,6 +42,12 @@ J = N⟨R²⟩ + λ N⟨u²⟩ (time average in steady state).
    typically 8 %), and its floor is 1.1–1.4× LQG. Identification from synchrony takes ≈ 0.1 time
    units, because the Fisher information N u²/4Δ is ~10⁴ per time unit there. The GRU's 3–5.5× gap is
    a learning failure, not the price of adaptation.
+10. Model uncertainty (§5.10). Mis-specified Δ or K costs the designed controller ≤ 1 %; a wrong ω₀
+   costs up to 21 %, because the β bank absorbs the frequency error into a biased β̂. A joint
+   (β, ω₀) bank removes that (≤ 4 %, ω̂₀ exact). It mis-attributes mismatches it does not model,
+   such as Δ or a Gaussian g, to a spurious ω̂₀. The weak spot of the model-based approach is
+   structural mismatch: for a Gaussian g, β identification costs it ≈ 25 %. That is the regime
+   left for a learned adaptive controller.
 
 ---
 
@@ -726,6 +732,95 @@ q = 1 was used. At q < 1 the filter trusts the OA model more than the finite-N n
    imitation or distillation route (train the GRU on CE trajectories, then fine-tune) is the
    obvious way to repair the GRU's optimization.
 
+### 5.10 Model uncertainty beyond β
+
+§5.9 assumed the model structure (ω₀, Δ, K, Lorentzian g) known and only β unknown. Here the true
+plant differs from the nominal model (ω₀ = 1, Δ = 0.05, K = 0.2, Lorentzian) that the designed
+controllers assume and the networks were trained on. One parameter changes at a time:
+
+- ω₀ ∈ {0.8, 0.9, 1.1, 1.25};
+- Δ ∈ {0.035, 0.065}, i.e. μ = 0.065 / 0.035, R_sync = 0.81 / 0.59;
+- K ∈ {0.16, 0.25}, i.e. μ = 0.03 / 0.075;
+- a **Gaussian** g(ω) with the same K_c (σ = Δ√(π/2)), for which the OA reduction does not hold
+  (R_sync = 0.94).
+
+Everything runs on N = 2000 Kuramoto with 32 sync starts (seed 7), T = 300. There is no noise term,
+so all controllers see the same starts and per-start transient areas are paired. Scripts:
+`scripts/misspec_sweep.sh`, `scripts/misspec_sweep2.sh`, `scripts/summarize_misspec.py` →
+`runs/misspec_summary.json`; figure 13.
+
+**Controllers.**
+
+- **CE, β bank:** the controller of §5.9 with the *nominal* model, M = 64.
+- **CE, β known:** the same controller told the true β, still with the nominal model.
+- **CE, true model:** the β bank with the true (ω₀, Δ, K) and the LQR gain recomputed for them.
+  This is the reference: β unknown, model right.
+- **CE, joint (β, ω₀) bank:** 64 β × 13 ω₀ ∈ [0.7, 1.3] hypotheses. Each model has its own drift
+  (μ + iω₀,m) and its own LQR gain. This is the designed answer to frequency uncertainty.
+- **Neural:** the transient-trained network at the nominal plant (β = 0, so it knows β).
+- **Linear:** the H₂-optimal 4-delay law at the nominal plant.
+
+**Results.** Transient area A relative to the true-model CE, paired over 32 starts (± 1 s.e.):
+
+| true plant | R_sync | CE β known, nominal | CE β bank, nominal | CE joint (β, ω₀) | neural, nominal | linear 4-delay, nominal |
+|---|---|---|---|---|---|---|
+| nominal | 0.71 | −6.0 ± 1.6 % | 0 | −0.1 ± 1.6 | −6.5 ± 1.7 | +10 ± 3 |
+| ω₀ = 0.8 | 0.71 | +4.2 ± 2.3 | **+21 ± 4** | **+3.5 ± 1.7** | **+31 ± 5** | +30 ± 6 |
+| ω₀ = 0.9 | 0.71 | −0.9 ± 0.8 | +5.4 ± 2.3 | +4.2 ± 1.7 | +10 ± 2 | +22 ± 3 |
+| ω₀ = 1.1 | 0.71 | −3.9 ± 1.5 | +2.5 ± 2.1 | +1.5 ± 1.7 | −2.8 ± 1.6 | +6 ± 3 |
+| ω₀ = 1.25 | 0.71 | −0.7 ± 1.8 | +7.9 ± 3.2 | +0.7 ± 2.4 | −1.7 ± 2.4 | −2 ± 2 |
+| Δ = 0.035 | 0.81 | −5.4 ± 1.3 | +0.2 ± 1.0 | −0.3 ± 1.2 | −3.3 ± 1.7 | +19 ± 5 |
+| Δ = 0.065 | 0.59 | −4.4 ± 1.0 | −0.2 ± 0.5 | +5.5 ± 3.5 | −4.6 ± 1.0 | +9 ± 2 |
+| K = 0.16 | 0.62 | −5.0 ± 1.2 | +1.1 ± 0.9 | +1.3 ± 1.3 | −5.5 ± 1.1 | +8 ± 2 |
+| K = 0.25 | 0.78 | −4.6 ± 0.9 | +1.1 ± 0.9 | +2.8 ± 1.9 | −3.9 ± 1.1 | +17 ± 4 |
+| Gaussian g | 0.94 | **−23 ± 2** | 0 † | −1.8 ± 5.0 | **−18 ± 3** | +11 ± 6 |
+
+† For the Gaussian there is no true OA model, so the reference *is* the nominal-model β bank.
+
+At β = 0.1π, off the grid of every bank (designed controllers only), the pattern is the same:
+
+- ω₀ = 0.8: β bank +6.0 ± 1.7 %, joint +1.0 ± 0.6 %.
+- ω₀ = 1.25: β bank +9.6 ± 3.9 %, joint +0.1 ± 1.0 %.
+- Gaussian: β known −25 ± 3 %, joint −8.7 ± 3.9 %.
+
+Floors are within 10–15 % of the reference everywhere except the joint bank under the Gaussian
+(0.04–0.05 against 0.015). With the true model, M = 32 and M = 64 give the same cost at β = 0.1π
+(+5.1 % over the oracle). So the on-grid β values of §5.9 did not flatter the 32-model bank on
+Kuramoto, although a worst-case-offset OA test showed a resolution effect over the first 10 time
+units.
+
+**What the numbers say.**
+
+1. **Within the OA family only ω₀ matters.** Mis-specified Δ or K (μ between 0.03 and 0.075, R_sync
+   between 0.59 and 0.81) costs the β bank ≤ 1 %. The amplitude parameters enter the control
+   problem only through μ, and the closed loop is far from marginal: its linear abscissa is −0.3 to
+   −1.2 depending on β (`runs/blend_results.json`), against μ ≈ 0.05.
+2. **A frequency error is absorbed into β̂.** Under ω₀ = 0.8 the β bank settles on β̂ biased by 17°
+   (three grid cells). β and ω₀ both rotate the phase of the response, so the bank picks the β that
+   best fits a model rotating at the wrong rate: the parameters are confounded. Told the true β, the
+   nominal model loses only 0–4 % at β = 0. Yet off-grid at ω₀ = 0.8 the β-informed controller is
+   *worse* (+13.7 %) than the bank (+6.0 %): an *effective* β̂ partly compensates the frequency error.
+3. **The joint (β, ω₀) bank removes the frequency penalty.** It identifies ω₀ exactly on the grid
+   for all four frequency errors and both β (fig 13c), and stays within 0–4 % of the true-model
+   controller. The extra cost is negligible: 832 two-state EKFs.
+4. **Estimating a parameter that is not the one that is wrong backfires.** Under Δ = 0.035 / 0.065 and
+   the Gaussian g, the joint bank explains the mismatch with a spurious ω̂₀ at the grid edge (0.70 or
+   1.30). This costs up to +5.5 % on A under Δ = 0.065. Under the Gaussian it reaches a median β̂
+   error of 40–50° and a floor 3× higher, although its transient is slightly better. This is the
+   structural-identifiability problem of adaptive control: a richer model class helps only if it
+   contains the truth.
+5. **Structural mismatch is where the model-based approach is weakest.** For the Gaussian g (no OA
+   reduction), identifying β costs the OA-based bank 23–25 % (CE β known vs. β bank). The network,
+   which was trained on the Lorentzian but is told β, is 18 % better than the bank. Under parametric
+   mismatch the network behaves like a fixed nominal design. It is robust to ω₀ > 1 and to Δ, K, but
+   loses 10–31 % for ω₀ < 1, because its delays are tuned to the nominal period.
+6. **Consequence for learning.** Parametric uncertainty in (β, ω₀, Δ, K) is handled by a designed
+   bank to within a few percent, so a learned controller cannot win much there. The open regime is
+   *structural* mismatch: non-Lorentzian g, where no low-dimensional model is exact, combined with
+   unknown β. There, the best designed controller pays ≈ 25 % for β identification. A recurrent
+   controller trained across frequency distributions (Lorentzian, Gaussian, bimodal) and β is the
+   experiment that can show whether learning beats design. It needs the GPU.
+
 ## 6. Consequences for the project
 
 - In the steady-state regime the learning problem has a known answer. The neural
@@ -749,7 +844,9 @@ q = 1 was used. At q < 1 the filter trusts the OA model more than the finite-N n
   certainty-equivalence controller (§5.9) gets within ≈ 8 % of known-β with the model structure
   known. So unknown β alone is not where learning wins. The case for learning is model uncertainty
   beyond β (Δ, ω₀, K, non-Lorentzian g(ω), filtered or partial observation), with the CE
-  controller as the baseline to beat.
+  controller as the baseline to beat. §5.10 narrows this further. Parametric uncertainty
+  (ω₀, Δ, K) is also handled by design: a joint (β, ω₀) bank stays within ≈ 4 %. The remaining
+  opening is structural mismatch (non-Lorentzian g), where the OA-based estimator pays ≈ 25 % for β.
 - β is physically the phase between the recorded quadrature and the effective
   stimulation quadrature (phase-response-curve phase relative to the LFP). It is
   unknown in practice, and §2 shows the attainable floor varies by ×2 with β.

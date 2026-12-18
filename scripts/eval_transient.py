@@ -54,6 +54,17 @@ ap.add_argument("--ce-M", type=int, default=32)
 ap.add_argument("--ce-q", type=float, nargs="*", default=[10.0], help="process-noise multipliers")
 ap.add_argument("--ce-rsw", type=float, default=0.1)
 ap.add_argument("--ce-hazard", type=float, nargs="*", default=[1e-3], help="per-step model-switch probability")
+ap.add_argument("--ce-matched", action="store_true",
+                help="also run the CE controller with the TRUE plant parameters (w0, Delta, K) in its filters and "
+                     "the LQR gain recomputed for them (default CE assumes the nominal w0 = 1, Delta = 0.05, K = 0.2)")
+ap.add_argument("--ce-joint", type=float, nargs=3, default=None, metavar=("LO", "HI", "N"),
+                help="also run the joint (beta, w0) bank: --ce-M beta hypotheses x N w0 hypotheses in [LO, HI]")
+ap.add_argument("--w0", type=float, default=1.0, help="true plant: centre frequency")
+ap.add_argument("--Delta", type=float, default=0.05, help="true plant: Lorentzian half-width")
+ap.add_argument("--K", type=float, default=0.2, help="true plant: coupling")
+ap.add_argument("--freq", choices=["lorentzian", "gaussian"], default="lorentzian")
+ap.add_argument("--sigma", type=float, default=None,
+                help="Gaussian sd (default: same K_c = 2/(pi g(w0)) as the Lorentzian, sigma = Delta sqrt(pi/2))")
 ap.add_argument("--device", default="cpu")
 ap.add_argument("--out", required=True)
 a = ap.parse_args()
@@ -61,8 +72,11 @@ dev = torch.device(a.device)
 DT = torch.float64 if a.device == "cpu" else torch.float32
 T0, beta = 2 * math.pi, a.beta * math.pi
 t0 = time.time()
+plant = dict(w0=a.w0, Delta=a.Delta, K=a.K)
+if a.freq == "gaussian":
+    plant.update(freq="gaussian", sigma=a.sigma if a.sigma is not None else a.Delta * math.sqrt(math.pi / 2))
 bank, meta = ds.sync_bank("kuramoto", a.n_states, a.N, T_trans=600.0, max_delay=2 * T0 + 5 * 0.02,
-                          quantiles=a.quantiles, device=dev, dtype=DT, seed=7)
+                          quantiles=a.quantiles, device=dev, dtype=DT, seed=7, **plant)
 bank["over"] = dict(bank["over"], beta=beta)
 print(f"bank ready: R = {meta['R_final_mean']:.3f} [{time.time() - t0:.0f}s]", file=sys.stderr, flush=True)
 hl = bank["X_hist"].shape[1]
@@ -138,7 +152,8 @@ def load_any(spec):
     return load_h2_linear4() if spec == "h2" else load_stat(spec)[0]
 
 
-out = dict(beta=a.beta, lam=a.lam, N=a.N, T=a.T, n_states=a.n_states, quantiles=a.quantiles, hit=a.hit, results=[])
+out = dict(beta=a.beta, lam=a.lam, N=a.N, T=a.T, n_states=a.n_states, quantiles=a.quantiles, hit=a.hit, plant=plant,
+           R_sync=meta["R_final_mean"], results=[])
 for d in a.stat:
     c, ra = load_stat(d)
     out["results"].append(summarize(Path(d).name, *run(c), kind="neural", run=str(d), init=ra.get("init", "incoherent")))
@@ -188,6 +203,29 @@ for q in (a.ce_q if a.ce else []):
         err = torch.angle(torch.polar(torch.ones_like(c.beta_hat), c.beta_hat - beta)).abs() * 180 / math.pi
         res["beta_hat_err_deg_end"] = err.tolist()
         out["results"].append(res)
+        if a.ce_joint:
+            lo, hi, n = a.ce_joint
+            grid = np.linspace(lo, hi, int(n)).tolist()
+            c = C.CertaintyEquivalence(M=a.ce_M, hazard=h, w0_grid=grid, **kw)
+            res = summarize(f"CE joint M{a.ce_M}x{int(n)} q{q:g} h{h:g}", *run(c), kind="ce_joint", M=a.ce_M,
+                            q_mult=q, r_sw=a.ce_rsw, hazard=h, w0_grid=grid)
+            err = torch.angle(torch.polar(torch.ones_like(c.beta_hat), c.beta_hat - beta)).abs() * 180 / math.pi
+            res["beta_hat_err_deg_end"] = err.tolist()
+            res["w0_hat_end"] = c.w0_hat.tolist()
+            out["results"].append(res)
+        if a.ce_matched:
+            from scipy.linalg import solve_continuous_are
+            mu = a.K / 2 - a.Delta
+            Am = np.array([[mu, -a.w0], [a.w0, mu]])
+            Bm = 0.5 * np.array([[1.0], [0.0]])  # beta = 0 frame
+            k_lqr = (Bm.T @ solve_continuous_are(Am, Bm, np.eye(2), np.array([[a.lam]])) / a.lam).ravel()
+            c = C.CertaintyEquivalence(M=a.ce_M, hazard=h, w0=a.w0, Delta=a.Delta, K=a.K,
+                                       k_lqr=tuple(k_lqr), **kw)
+            res = summarize(f"CE matched M{a.ce_M} q{q:g} h{h:g}", *run(c), kind="ce_matched", M=a.ce_M, q_mult=q,
+                            r_sw=a.ce_rsw, hazard=h, k_lqr=k_lqr.tolist())
+            err = torch.angle(torch.polar(torch.ones_like(c.beta_hat), c.beta_hat - beta)).abs() * 180 / math.pi
+            res["beta_hat_err_deg_end"] = err.tolist()
+            out["results"].append(res)
 if a.h2_json:
     lin = [L for L in json.loads(Path(a.h2_json).read_text())
            if L.get("feasible", True) and abs(L["beta"] - beta) < 1e-6 and abs(L["lam"] - a.lam) < 1e-9

@@ -62,7 +62,8 @@ def make_system(name, B, N=None, *, dtype=torch.float64, device="cpu",
     if base == "kuramoto":
         om = p.get("omega")
         if om is None and p.get("freq") == "gaussian":
-            om = fq.gaussian(B, N, p["w0"], p["sigma"], generator=generator, **kw)
+            om = fq.gaussian(B, N, p["w0"], p["sigma"], random=not p.get("quantiles", True), generator=generator,
+                             **kw)
         if om is None:
             om = fq.lorentzian(B, N, p["w0"], p["Delta"], random=not p["quantiles"],
                                cutoff=p["cutoff"], generator=generator, **kw)
