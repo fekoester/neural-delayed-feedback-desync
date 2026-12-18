@@ -645,5 +645,5 @@
    }
   ]
  },
- "note": "Mechanism test (einstein, 2026-12-15). describing_w0: describing function N(a, w0=1) of the transient-trained neural (trans) and linear (linh2L) controllers, every 3rd amplitude of scripts/describing_function.py; N_h2: the H2-opt linear4 transfer function at w0. switched: eval_transient.py --switched, same 32 sync starts as transient3_e (A in N-scaled units)."
+ "note": "Mechanism test (GPU workstation, 2026-12-15). describing_w0: describing function N(a, w0=1) of the transient-trained neural (trans) and linear (linh2L) controllers, every 3rd amplitude of scripts/describing_function.py; N_h2: the H2-opt linear4 transfer function at w0. switched: eval_transient.py --switched, same 32 sync starts as transient3_e (A in N-scaled units)."
 }

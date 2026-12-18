@@ -1,5 +1,5 @@
 {
- "note": "final iteration-600 state of runs/linh2L_beta* (einstein). u = 2 tanh((a0 X + sum a_i X(t - tau_i))/2); taus in time units (divide by T0 = 2pi for the log's tau/T0); h2_J is the linearized steady-state cost.",
+ "note": "final iteration-600 state of runs/linh2L_beta* (GPU workstation). u = 2 tanh((a0 X + sum a_i X(t - tau_i))/2); taus in time units (divide by T0 = 2pi for the log's tau/T0); h2_J is the linearized steady-state cost.",
  "common_args": {
   "lam": 0.1,
   "N": 2000,

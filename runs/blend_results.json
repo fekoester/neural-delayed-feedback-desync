@@ -1,5 +1,5 @@
 {
- "note": "BlendedLinear runs (einstein, 2026-12-15): train_stationary.py --blend runs/linh2L_final.json --init-h2 runs/h2_beta.json --init sync --t-skip 0 --T 200 --iters 500 --lr 3e-2 --threads 4. Evaluated with eval_transient.py on the same 32 sync starts as transient3_e / switched (A, floor_J in N-scaled units; paired = [percent, s.e.]). params: final controller (taus in time units). N_w0: describing function at w0, every 3rd amplitude.",
+ "note": "BlendedLinear runs (GPU workstation, 2026-12-15): train_stationary.py --blend runs/linh2L_final.json --init-h2 runs/h2_beta.json --init sync --t-skip 0 --T 200 --iters 500 --lr 3e-2 --threads 4. Evaluated with eval_transient.py on the same 32 sync starts as transient3_e / switched (A, floor_J in N-scaled units; paired = [percent, s.e.]). params: final controller (taus in time units). N_w0: describing function at w0, every 3rd amplitude.",
  "runs": {
   "0": {
    "A": {
