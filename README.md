@@ -67,6 +67,7 @@ J = \big\langle N R^2 + \lambda N u^2 \big\rangle_t,\qquad \lambda = 0.1 .
 $$
 
 Two regimes matter, and they turn out to have different answers:
+
 - **steady state**: holding the population at incoherence against finite-N noise;
 - **transient**: getting there from full synchrony.
 
@@ -175,23 +176,27 @@ covers an arc of β narrower than π. A minimax optimization over all 4-delay la
 limit of robust stabilization at **$W_c \approx 1.2\pi$**. On the full circle the best fixed law
 is no better than open loop, so **adaptation is necessary**.
 
-- **Learned adaptation (GRU).** A recurrent controller trained on β ~ U[0, 2π) desynchronizes at
-  every β, but at 3–5.5× the known-β cost. Probing it shows that it does not track β. It
-  identifies the *sign* of the actuation (1 bit) and switches between two near-antipodal robust
-  gains, $1.2\angle74^\circ$ and $0.95\angle{-89^\circ}$.
-- **Designed adaptation (certainty equivalence).** With $w = z e^{-i\beta}$ the Ott–Antonsen
-  dynamics become the β = 0 dynamics:
+**Learned adaptation (GRU).** A recurrent controller trained on β ~ U[0, 2π) desynchronizes at
+every β, but at 3–5.5× the known-β cost. Probing it shows that it does not track β. It
+identifies the *sign* of the actuation (1 bit) and switches between two near-antipodal robust
+gains, $1.2\angle74^\circ$ and $0.95\angle{-89^\circ}$.
 
-  $$\dot w = (-\Delta+i\omega_0+\tfrac K2)w - \tfrac K2|w|^2w + \tfrac12u(1-w^2).$$
+**Designed adaptation (certainty equivalence).** With $w = z e^{-i\beta}$ the Ott–Antonsen
+dynamics become the β = 0 dynamics:
 
-  So the optimal law at any β is $u = \kappa(z e^{-i\beta})$, and only one angle has to be estimated.
-  - A bank of 32 extended Kalman filters, one per β hypothesis, with Bayesian model weights,
-    followed by $u = \kappa(\hat z e^{-i\hat\beta})$, comes within **4–19 % (typically 8 %)** of
-    knowing β. That makes it 2.4–5.6× better than the GRU.
-  - β locks within about 0.1 time units from synchrony, because the Fisher information rate
-    $I_\beta \approx N u^2/4\Delta \sim 10^4$ is huge there.
-  - At the floor $I_\beta$ drops to about 3 per time unit and $\hat\beta$ jitters by one grid
-    cell. This costs 10–40 % of the floor: a dual-control effect.
+$$
+\dot w = (-\Delta+i\omega_0+\tfrac K2)\,w - \tfrac K2|w|^2w + \tfrac12u\,(1-w^2).
+$$
+
+So the optimal law at any β is $u = \kappa(z e^{-i\beta})$, and only one angle has to be estimated:
+
+- A bank of 32 extended Kalman filters, one per β hypothesis, with Bayesian model weights,
+  followed by $u = \kappa(\hat z e^{-i\hat\beta})$, comes within **4–19 % (typically 8 %)** of
+  knowing β. That makes it 2.4–5.6× better than the GRU.
+- β locks within about 0.1 time units from synchrony, because the Fisher information rate
+  $I_\beta \approx N u^2/4\Delta \sim 10^4$ is huge there.
+- At the floor $I_\beta$ drops to about 3 per time unit and $\hat\beta$ jitters by one grid
+  cell. This costs 10–40 % of the floor: a dual-control effect.
 
 ![Unknown beta: robust limit, adaptive controllers, mechanism](figs/fig11_adapt.png)
 
@@ -239,6 +244,7 @@ figs/              all figures
 | Batch queues | `ss_sweep.sh`, `night.sh`, `night2.sh` (resumable overnight job queues) |
 
 Documents:
+
 - [`docs/steady_state.md`](docs/steady_state.md): the main write-up, with all theory, tables and controller analyses (§1–§6).
 - [`docs/baseline_models.md`](docs/baseline_models.md): exact equations and parameters of the baselines (Pyragas, Rosenblum–Pikovsky, Popovych–Hauptmann–Tass).
 - [`docs/lit_novelty.md`](docs/lit_novelty.md): an AI-assisted literature and novelty check, with its verification status marked per claim.
@@ -287,6 +293,7 @@ complex output S (for example PHT) is used as $H_u = S$.
   $(\lambda-\mu)^2+\omega_0^2-\tfrac12(\lambda-\mu)\big(a_0+\sum a_ie^{-\lambda\tau_i}\big)=0$.
 
 The test suite checks:
+
 - Delay readout and ∂/∂τ against analytic values (1e-6 / 1e-4).
 - Finite-N Kuramoto against the OA fixed point $R^* = \sqrt{1-2\Delta/K}$.
 - Pyragas growth rates in the OA simulator against the rightmost root of the characteristic equation (5e-3).
